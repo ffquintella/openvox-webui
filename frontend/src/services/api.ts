@@ -2002,6 +2002,12 @@ export const api = {
 // ============================================================================
 
 export const notificationApi = {
+  /** Single-use ticket for the SSE URL: EventSource cannot send headers and a token must not travel in a URL. */
+  getStreamTicket: async (): Promise<{ ticket: string; expires_in: number }> => {
+    const response = await client.post('/notifications/stream-ticket');
+    return response.data;
+  },
+
   getNotifications: async (query?: {
     unread_only?: boolean;
     type?: string;

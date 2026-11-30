@@ -714,18 +714,20 @@ async fn authenticate_api_key(state: &AppState, token: &str) -> Result<AuthUser,
     })
 }
 
-/// Extract token from query string (for SSE/EventSource which can't send headers)
-fn extract_query_token(uri: &axum::http::Uri) -> Option<String> {
-    uri.query().and_then(|query| {
-        query.split('&').find_map(|pair| {
-            let (key, value) = pair.split_once('=')?;
-
-            if key == "token" {
-                Some(value.to_string())
-            } else {
-                None
-            }
-        })
+/// The `ticket` query parameter, accepted only on the notification stream
+/// (EventSource cannot send headers). Access tokens are never read from URLs.
+fn extract_stream_ticket(request: &Request) -> Option<String> {
+    // Nested routers strip their prefix from the URI; the original has it.
+    let uri = request
+        .extensions()
+        .get::<axum::extract::OriginalUri>()
+        .map_or(request.uri(), |o| &o.0);
+    if uri.path() != "/api/v1/notifications/stream" {
+        return None;
+    }
+    uri.query()?.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == "ticket").then(|| value.to_string())
     })
 }
 
@@ -777,23 +779,14 @@ pub async fn auth_middleware(
         .and_then(|h| h.to_str().ok())
     {
         authenticate_api_key(&state, token).await?
-    } else if let Some(token) = extract_query_token(request.uri()) {
-        // Support token in query param for SSE/EventSource (which can't send headers)
-        let token_data = validate_token(&token, &state.config.auth.jwt_secret)?;
-        if token_data.claims.token_type != TokenType::Access {
-            return Err(AuthError::InvalidTokenType);
-        }
-        scope = active_session_scope(&state.db, &token_data.claims.jti, true).await?;
-        let mut user: AuthUser = token_data
-            .claims
-            .try_into()
-            .map_err(|_| AuthError::InvalidToken)?;
-        let role_ids: Vec<Uuid> = user
+    } else if let Some(ticket) = extract_stream_ticket(&request) {
+        let mut user = super::stream_ticket::redeem(&ticket).ok_or(AuthError::InvalidToken)?;
+        scope = active_session_scope(&state.db, &user.session_id, true).await?;
+        user.role_ids = user
             .roles
             .iter()
             .filter_map(|name| state.rbac.get_role_by_name(name).map(|r| r.id))
             .collect();
-        user.role_ids = role_ids;
         user
     } else {
         return Err(AuthError::MissingToken);

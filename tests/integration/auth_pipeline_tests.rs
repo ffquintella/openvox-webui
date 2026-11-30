@@ -1268,7 +1268,8 @@ mod enrollment_grace {
             let r = call(&app, Some(&token), "ua", method, uri, json!({})).await;
             assert_enrollment_only(&r, &format!("{method} {uri}"));
         }
-        // The query-string token (EventSource) goes through the same gate.
+        // EventSource: a URL token is never accepted, and the session cannot
+        // obtain a stream ticket either.
         let r = call(
             &app,
             None,
@@ -1278,7 +1279,17 @@ mod enrollment_grace {
             json!({}),
         )
         .await;
-        assert_enrollment_only(&r, "query token");
+        r.assert_status(StatusCode::UNAUTHORIZED);
+        let r = call(
+            &app,
+            Some(&token),
+            "ua",
+            "POST",
+            "/api/v1/notifications/stream-ticket",
+            json!({}),
+        )
+        .await;
+        assert_enrollment_only(&r, "stream ticket");
 
         // A refresh token for that session is refused too.
         let session = claims_of(&token)["jti"].as_str().unwrap().to_string();
@@ -1803,5 +1814,105 @@ mod enrollment_required {
             audit_count(&app, "auth.factor_enrollment_withdrawn").await,
             1
         );
+    }
+}
+
+mod stream_tickets {
+    use super::*;
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    // The stream never ends, so only the status line is read.
+    async fn stream_status(app: &TestApp, query: &str) -> StatusCode {
+        app.router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/notifications/stream{query}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn ticket(app: &TestApp, token: &str) -> String {
+        let r = call(
+            app,
+            Some(token),
+            "ua",
+            "POST",
+            "/api/v1/notifications/stream-ticket",
+            json!({}),
+        )
+        .await;
+        r.assert_ok();
+        r.json::<Value>()["ticket"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_ticket_opens_the_stream_once() {
+        let app = TestApp::new().await;
+        let (_, token) = add_viewer(&app).await;
+        let t = ticket(&app, &token).await;
+        assert_eq!(
+            stream_status(&app, &format!("?ticket={t}")).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            stream_status(&app, &format!("?ticket={t}")).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn an_access_token_in_the_url_is_no_longer_accepted() {
+        let app = TestApp::new().await;
+        let (_, token) = add_viewer(&app).await;
+        assert_eq!(
+            stream_status(&app, &format!("?token={token}")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            stream_status(&app, &format!("?access_token={token}")).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ticket_only_works_on_the_stream() {
+        let app = TestApp::new().await;
+        let (_, token) = add_viewer(&app).await;
+        let t = ticket(&app, &token).await;
+        let r = app
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/v1/notifications?ticket={t}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn requesting_a_ticket_needs_authentication() {
+        let app = TestApp::new().await;
+        let r = call(
+            &app,
+            None,
+            "ua",
+            "POST",
+            "/api/v1/notifications/stream-ticket",
+            json!({}),
+        )
+        .await;
+        r.assert_status(StatusCode::UNAUTHORIZED);
     }
 }

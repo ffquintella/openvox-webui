@@ -12,10 +12,16 @@ export default function SamlCallback() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const accessToken = searchParams.get('access_token');
-    const refreshToken = searchParams.get('refresh_token');
-    const redirect = searchParams.get('redirect') || '/';
+    // Tokens arrive in the URL fragment, which is never sent to the server
+    // or written to access logs; errors stay in the query string.
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const accessToken = fragment.get('access_token');
+    const refreshToken = fragment.get('refresh_token');
+    const redirect = fragment.get('redirect') || '/';
     const errorParam = searchParams.get('error');
+    if (accessToken) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
 
     if (errorParam) {
       setError(decodeURIComponent(errorParam));

@@ -29,6 +29,7 @@ pub fn routes() -> Router<AppState> {
         .route("/mark-all-read", post(mark_all_read))
         .route("/bulk-mark-read", post(bulk_mark_read))
         .route("/stream", get(notification_stream))
+        .route("/stream-ticket", post(stream_ticket))
         .route("/{id}", get(get_notification))
         .route("/{id}/read", put(mark_notification_read))
         .route("/{id}/dismiss", post(dismiss_notification))
@@ -189,6 +190,19 @@ async fn get_notification_stats(
         .await?;
 
     Ok(Json(json!({ "stats": stats })))
+}
+
+/// A single-use ticket (30 s) for `GET /stream?ticket=`: EventSource cannot
+/// send headers, and an access token must not travel in a URL.
+async fn stream_ticket(
+    Extension(user): Extension<AuthUser>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let ticket = crate::middleware::stream_ticket::issue(user)
+        .ok_or_else(|| AppError::BadRequest("Too many pending stream tickets".into()))?;
+    Ok(Json(serde_json::json!({
+        "ticket": ticket,
+        "expires_in": crate::middleware::stream_ticket::TTL.as_secs(),
+    })))
 }
 
 /// Server-Sent Events stream for real-time notifications

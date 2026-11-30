@@ -108,7 +108,8 @@ export default function Login() {
 
   // Handle SSO callback - check for tokens in URL from SAML redirect
   useEffect(() => {
-    const accessToken = searchParams.get('access_token');
+    const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const accessToken = fragment.get('access_token');
     const error = searchParams.get('error');
     const challengeId = searchParams.get('challenge_id');
 
@@ -128,8 +129,9 @@ export default function Login() {
 
     if (accessToken) {
       // SAML login successful - store token and redirect
-      const refreshToken = searchParams.get('refresh_token');
-      const redirect = searchParams.get('redirect') || '/';
+      const refreshToken = fragment.get('refresh_token');
+      const redirect = fragment.get('redirect') || '/';
+      window.history.replaceState(null, '', window.location.pathname);
 
       // Decode the JWT to get user info
       try {

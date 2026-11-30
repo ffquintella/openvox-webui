@@ -12,6 +12,7 @@ pub mod client_cert;
 pub mod rate_limit;
 pub mod rbac;
 pub mod security_headers;
+pub mod stream_ticket;
 
 pub use auth::{auth_middleware, optional_auth_middleware, AuthUser, Claims, TokenType};
 pub use client_cert::{ClientCert, ClientCertError, OptionalClientCert};

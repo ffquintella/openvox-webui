@@ -15,7 +15,7 @@ use tower_http::{
     compression::CompressionLayer,
     cors::{Any, CorsLayer},
     services::{ServeDir, ServeFile},
-    trace::{DefaultMakeSpan, DefaultOnResponse, TraceLayer},
+    trace::{DefaultOnResponse, TraceLayer},
 };
 use tracing::{info, warn, Level};
 
@@ -799,7 +799,15 @@ fn create_router(state: AppState, config: &AppConfig) -> Router {
 
     // Configure tracing for HTTP requests
     let trace_layer = TraceLayer::new_for_http()
-        .make_span_with(DefaultMakeSpan::new().level(Level::INFO))
+        // Path only: query strings can carry credentials and are never logged.
+        .make_span_with(|req: &axum::http::Request<_>| {
+            tracing::info_span!(
+                "request",
+                method = %req.method(),
+                uri = %req.uri().path(),
+                version = ?req.version(),
+            )
+        })
         .on_response(DefaultOnResponse::new().level(Level::INFO));
 
     // Initialize rate limiting

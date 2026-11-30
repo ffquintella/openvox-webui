@@ -3,6 +3,8 @@ import { Notification, NotificationStats, NotificationEvent } from '../types/not
 import { notificationApi } from '../services/api';
 import { useAuthStore } from './authStore';
 
+let sseConnecting = false;
+
 interface NotificationStore {
   // State
   notifications: Notification[];
@@ -129,24 +131,35 @@ export const useNotificationStore = create<NotificationStore>((set, get) => ({
   },
 
   // Connect to SSE stream
-  connectSSE: () => {
-    const currentEventSource = get().eventSource;
-
-    // Don't create a new connection if already connected
-    if (currentEventSource) {
+  connectSSE: async () => {
+    // Don't create a new connection if already connected or connecting
+    if (get().eventSource || sseConnecting) {
       return;
     }
 
-    // Get the auth token - EventSource API doesn't support custom headers,
-    // so we pass the token as a query parameter
-    const token = useAuthStore.getState().token;
-    if (!token) {
+    if (!useAuthStore.getState().token) {
       console.warn('No auth token available for SSE connection');
       return;
     }
 
+    // EventSource cannot send headers, so the URL carries a single-use,
+    // 30-second ticket instead of the access token.
+    sseConnecting = true;
+    let ticket: string;
+    try {
+      ticket = (await notificationApi.getStreamTicket()).ticket;
+    } catch (error) {
+      console.error('Failed to get an SSE ticket:', error);
+      return;
+    } finally {
+      sseConnecting = false;
+    }
+    if (get().eventSource) {
+      return;
+    }
+
     const eventSource = new EventSource(
-      `/api/v1/notifications/stream?token=${encodeURIComponent(token)}`,
+      `/api/v1/notifications/stream?ticket=${encodeURIComponent(ticket)}`,
       {
         withCredentials: true,
       }

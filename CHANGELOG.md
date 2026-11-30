@@ -11,6 +11,11 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [0.60.1] - 2026-11-30
+
+### Security
+- Stop writing credentials to the access logs. The HTTP trace span now records the request path only, never the query string. SAML and OIDC sign-in used to redirect to `/saml-callback?access_token=...&refresh_token=...` and the notification stream took `?token=<access token>`, so valid tokens were logged in full (`/var/log/openvox/webui/*`) and could reach reverse-proxy logs. The SSO callback now carries the tokens in the URL fragment (`/saml-callback#access_token=...`), which browsers never send to servers, and the notification stream uses a single-use 30-second ticket (`POST /api/v1/notifications/stream-ticket`, then `GET /api/v1/notifications/stream?ticket=...`, honoured on that path only). Access tokens in a URL (`?token=`) are no longer accepted for authentication anywhere. After upgrading, delete or rotate old log files and consider rotating `auth.jwt_secret`: existing logs hold refresh tokens.
+
 ## [0.60.0] - 2026-11-30
 
 ### Fixed

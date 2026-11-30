@@ -521,7 +521,7 @@ async fn sso_callback(
             enrollment_redirect(&s.access_token, s.expires_in)
         }
         Ok(LoginOutcome::Session(s)) => format!(
-            "/saml-callback?access_token={}&refresh_token={}&redirect={}",
+            "/saml-callback#access_token={}&refresh_token={}&redirect={}",
             urlencoding::encode(&s.access_token),
             urlencoding::encode(&s.refresh_token),
             urlencoding::encode(&return_to)

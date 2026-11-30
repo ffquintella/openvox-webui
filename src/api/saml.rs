@@ -577,7 +577,7 @@ async fn saml_acs(
             );
             // The frontend will extract these and store them
             format!(
-                "/saml-callback?access_token={}&refresh_token={}&redirect={}",
+                "/saml-callback#access_token={}&refresh_token={}&redirect={}",
                 urlencoding::encode(&session.access_token),
                 urlencoding::encode(&session.refresh_token),
                 urlencoding::encode(&safe_redirect)
