@@ -1622,3 +1622,186 @@ mod enrollment_grace {
         assert_eq!(audit_count(&app, "auth.enrollment_grace_login").await, 0);
     }
 }
+
+mod enrollment_required {
+    use super::*;
+    use axum::http::StatusCode;
+    use openvox_webui::services::auth_pipeline::{
+        AuthPipeline, ClientInfo, LoginOutcome, PrimaryIdentity,
+    };
+
+    async fn login_viewer(app: &TestApp) -> TestResponse {
+        call(
+            app,
+            None,
+            "ua",
+            "POST",
+            "/api/v1/auth/login",
+            json!({"username": "viewer", "password": PASSWORD}),
+        )
+        .await
+    }
+
+    async fn require(app: &TestApp, admin: &str, user: Uuid, kind: &str) -> TestResponse {
+        call(
+            app,
+            Some(admin),
+            "t",
+            "POST",
+            &format!("/api/v1/users/{user}/factors/require"),
+            json!({ "kind": kind }),
+        )
+        .await
+    }
+
+    async fn enrollment_token(app: &TestApp) -> String {
+        let r = login_viewer(app).await;
+        r.assert_status(StatusCode::ACCEPTED);
+        let body: Value = r.json();
+        assert_eq!(body["status"], "enrollment_required", "{body}");
+        body["access_token"].as_str().unwrap().to_string()
+    }
+
+    // Grace windows are off and no policy matches: the requirement alone
+    // must force enrollment.
+    #[tokio::test]
+    async fn a_requirement_forces_enrollment_without_a_policy_or_a_window() {
+        let app = TestApp::new().await;
+        let admin = prepare_admin(&app).await;
+        let (viewer_id, viewer_token) = add_viewer(&app).await;
+        login_viewer(&app).await.assert_ok();
+
+        require(&app, &admin, viewer_id, "totp").await.assert_ok();
+        assert_eq!(
+            audit_count(&app, "auth.factor_enrollment_required").await,
+            1
+        );
+
+        // The session the user already held ends at once.
+        let old = call(
+            &app,
+            Some(&viewer_token),
+            "ua",
+            "GET",
+            "/api/v1/users/me/factors",
+            json!({}),
+        )
+        .await;
+        old.assert_status(StatusCode::UNAUTHORIZED);
+
+        let token = enrollment_token(&app).await;
+        let factors = call(
+            &app,
+            Some(&token),
+            "ua",
+            "GET",
+            "/api/v1/users/me/factors",
+            json!({}),
+        )
+        .await;
+        factors.assert_ok();
+        assert_eq!(audit_count(&app, "auth.enrollment_required_login").await, 1);
+    }
+
+    #[tokio::test]
+    async fn enrolling_the_requested_factor_clears_the_requirement() {
+        let app = TestApp::new().await;
+        let admin = prepare_admin(&app).await;
+        let (viewer_id, _) = add_viewer(&app).await;
+        require(&app, &admin, viewer_id, "totp").await.assert_ok();
+
+        let token = enrollment_token(&app).await;
+        enroll_totp(&app, &token).await;
+
+        // The enrollment-only session ended; a normal sign-in works again.
+        login_viewer(&app).await.assert_ok();
+        let left: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM auth_enrollment_required WHERE user_id = ?")
+                .bind(viewer_id.to_string())
+                .fetch_one(&app.state.db)
+                .await
+                .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn only_the_requested_kind_can_be_enrolled_in_that_session() {
+        let app = TestApp::new().await;
+        let admin = prepare_admin(&app).await;
+        let (viewer_id, _) = add_viewer(&app).await;
+        require(&app, &admin, viewer_id, "webauthn")
+            .await
+            .assert_ok();
+
+        let token = enrollment_token(&app).await;
+        let r = call(
+            &app,
+            Some(&token),
+            "ua",
+            "POST",
+            "/api/v1/users/me/factors/totp/enroll/begin",
+            json!({}),
+        )
+        .await;
+        r.assert_status(StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn sso_callbacks_carry_the_enrollment_session_and_other_callers_are_denied() {
+        let app = TestApp::new().await;
+        let admin = prepare_admin(&app).await;
+        let (viewer_id, _) = add_viewer(&app).await;
+        require(&app, &admin, viewer_id, "totp").await.assert_ok();
+        let user = AuthService::new(app.state.db.clone())
+            .get_user_by_id(&viewer_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let ident = || PrimaryIdentity {
+            user: user.clone(),
+            provider: "saml".into(),
+            amr: vec!["fed".into()],
+        };
+        let pipeline = AuthPipeline::new(&app.state.db, &app.state.config);
+        match pipeline
+            .start_login_allowing_enrollment(ident(), &ClientInfo::default())
+            .await
+            .unwrap()
+        {
+            LoginOutcome::Session(s) => assert!(s.session_scope.is_some()),
+            _ => panic!("expected an enrollment-only session"),
+        }
+        match pipeline
+            .start_login(ident(), &ClientInfo::default())
+            .await
+            .unwrap()
+        {
+            LoginOutcome::Denied { code, .. } => assert_eq!(code, "mfa_enrollment_required"),
+            _ => panic!("a caller that cannot carry the session must be denied"),
+        }
+    }
+
+    #[tokio::test]
+    async fn withdrawing_restores_normal_sign_in() {
+        let app = TestApp::new().await;
+        let admin = prepare_admin(&app).await;
+        let (viewer_id, _) = add_viewer(&app).await;
+        require(&app, &admin, viewer_id, "totp").await.assert_ok();
+        let r = call(
+            &app,
+            Some(&admin),
+            "t",
+            "DELETE",
+            &format!("/api/v1/users/{viewer_id}/factors/require"),
+            json!({}),
+        )
+        .await;
+        r.assert_ok();
+        assert_eq!(r.json::<Value>()["withdrawn"], true);
+        login_viewer(&app).await.assert_ok();
+        assert_eq!(
+            audit_count(&app, "auth.factor_enrollment_withdrawn").await,
+            1
+        );
+    }
+}

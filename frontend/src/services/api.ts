@@ -1038,8 +1038,13 @@ export const api = {
   requireUserMfa: async (
     id: string,
     kind: 'totp' | 'webauthn'
-  ): Promise<{ kind: string; enrollment_grace: { expires_at: string; reason: string } }> => {
+  ): Promise<{ kind: string; required: boolean; sessions_ended: number }> => {
     const response = await client.post(`/users/${id}/factors/require`, { kind });
+    return response.data;
+  },
+
+  withdrawUserMfaRequirement: async (id: string): Promise<{ withdrawn: boolean }> => {
+    const response = await client.delete(`/users/${id}/factors/require`);
     return response.data;
   },
 

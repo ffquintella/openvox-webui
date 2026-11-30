@@ -11,6 +11,18 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [0.60.0] - 2026-11-30
+
+### Fixed
+- "Require enrollment" now actually enforces enrollment. It used to open a grace window that only mattered when an MFA policy already matched the user, so a user outside every policy (such as an analyst signing in through SAML) kept getting full sessions and was never asked to enroll. The request is now a per-user requirement (new table `auth_enrollment_required`, migration `20261130000001`): while it is pending, every sign-in of that user, whatever the provider (local, SAML, OIDC) and whatever the policies, ends in an enrollment-only session, and the user's open sessions are ended when it is set. It has no expiry and does not need `auth.mfa.enrollment_grace_secs`. Only the requested factor kind can be enrolled in that session, and enrolling it clears the requirement (audit `auth.enrollment_grace_consumed` with `requirement_cleared`).
+
+### Added
+- `DELETE /api/v1/users/{id}/factors/require` withdraws a pending enrollment requirement (audit `auth.factor_enrollment_withdrawn`); sign-ins that carry an enrollment requirement are audited as `auth.enrollment_required_login`.
+- SAML and OIDC sign-ins can now carry an enrollment-only session: the callback redirects to `/login#enrollment_token=...` (URL fragment, so the token never reaches server access logs) and the login page opens the factor enrollment. This also applies to enrollment grace windows and policy denials for SSO users, which were previously refused outright.
+
+### Changed
+- `POST /api/v1/users/{id}/factors/require` answers `{kind, required, sessions_ended}` instead of `enrollment_grace`.
+
 ## [0.59.0] - 2026-11-24
 
 ### Added

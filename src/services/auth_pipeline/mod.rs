@@ -24,6 +24,7 @@ pub mod factors;
 pub mod grace;
 pub mod oidc;
 pub mod policy;
+pub mod required;
 pub mod store;
 pub mod totp;
 
@@ -44,6 +45,7 @@ use self::factors::{
 };
 use self::grace::{GraceStore, GraceWindow, LoginSpend};
 use self::policy::{ACR_MFA, ACR_PHISHING_RESISTANT, ACR_PRIMARY};
+use self::required::RequiredStore;
 use self::store::{FactorStore, StoredRecord};
 use crate::{
     config::AppConfig,
@@ -425,6 +427,14 @@ impl<'a> AuthPipeline<'a> {
         user: &User,
         factor_id: &str,
     ) -> Result<(), PipelineError> {
+        if let Some(req) = RequiredStore::new(self.pool).get(user.id).await? {
+            if req.kind != factor_id {
+                return Err(PipelineError::Forbidden {
+                    code: "enrollment_kind_required",
+                    message: format!("An administrator asked you to enroll: {}", req.kind),
+                });
+            }
+        }
         let qualifies = self
             .factor(factor_id)
             .is_some_and(|f| f.descriptor().phishing_resistant);
@@ -698,6 +708,9 @@ impl<'a> AuthPipeline<'a> {
                 message: "This account is deactivated".into(),
             });
         }
+        if let Some(outcome) = self.pending_enrollment(&ident, allow_enrollment).await? {
+            return Ok(outcome);
+        }
         let roles = AuthService::new(self.pool.clone())
             .get_user_roles(&user.id)
             .await
@@ -812,6 +825,95 @@ impl<'a> AuthPipeline<'a> {
             )
             .await?;
         Ok(LoginOutcome::Challenge(offer))
+    }
+
+    /// An administrator's pending "require enrollment" request: whatever the
+    /// provider or policies, the user gets an enrollment-only session (or a
+    /// denial where the caller cannot carry one) until a factor of the
+    /// requested kind is enrolled. `None` when nothing is pending.
+    async fn pending_enrollment(
+        &self,
+        ident: &PrimaryIdentity,
+        allow_enrollment: bool,
+    ) -> Result<Option<LoginOutcome>, PipelineError> {
+        let user = &ident.user;
+        let store = RequiredStore::new(self.pool);
+        let Some(req) = store.get(user.id).await? else {
+            return Ok(None);
+        };
+        if self.usable_kinds(user.id).await?.contains(&req.kind) {
+            store.clear_if_kind(user.id, &req.kind).await?;
+            return Ok(None);
+        }
+        if !allow_enrollment {
+            self.audit(
+                user.organization_id,
+                Some(user.id),
+                "auth.login_denied",
+                &user.username,
+                json!({"reason": "mfa_enrollment_required", "provider": ident.provider, "required_kind": req.kind}),
+            )
+            .await;
+            return Ok(Some(LoginOutcome::Denied {
+                code: "mfa_enrollment_required",
+                message: "An administrator requires you to enroll a second factor; \
+                          sign in through the login page to do it"
+                    .into(),
+            }));
+        }
+        let session = self
+            .issue_enrollment_session(
+                user,
+                &ident.amr,
+                Utc::now() + Duration::minutes(grace::SESSION_MINUTES),
+            )
+            .await?;
+        self.audit(
+            user.organization_id,
+            Some(user.id),
+            "auth.enrollment_required_login",
+            &user.username,
+            json!({
+                "provider": ident.provider,
+                "required_kind": req.kind,
+                "requested_by": req.requested_by,
+                "session_expires_in": session.expires_in,
+            }),
+        )
+        .await;
+        Ok(Some(LoginOutcome::Session(Box::new(session))))
+    }
+
+    /// An administrator requires `target` to enroll a `kind` factor: sets the
+    /// requirement and ends the user's open sessions so it applies at once.
+    pub async fn require_enrollment(
+        &self,
+        target: &User,
+        kind: &str,
+        actor: Uuid,
+    ) -> Result<u64, PipelineError> {
+        RequiredStore::new(self.pool)
+            .set(target.id, kind, actor)
+            .await?;
+        self.revoke_user_sessions(target.id).await
+    }
+
+    /// Withdraws a pending requirement; `true` when there was one.
+    pub async fn withdraw_enrollment_requirement(&self, user: Uuid) -> Result<bool, PipelineError> {
+        Ok(RequiredStore::new(self.pool).clear(user).await?)
+    }
+
+    async fn revoke_user_sessions(&self, user: Uuid) -> Result<u64, PipelineError> {
+        let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let r = sqlx::query(
+            "UPDATE auth_sessions SET revoked_at = ?1, updated_at = ?1 \
+             WHERE user_id = ?2 AND revoked_at IS NULL",
+        )
+        .bind(now)
+        .bind(user.to_string())
+        .execute(self.pool)
+        .await?;
+        Ok(r.rows_affected())
     }
 
     /// A user stopped by a policy without a factor that satisfies it: an
@@ -1013,8 +1115,11 @@ impl<'a> AuthPipeline<'a> {
         let window = GraceStore::new(self.pool)
             .close_open(user.id, grace::CLOSED_ENROLLED)
             .await?;
+        let requirement_cleared = RequiredStore::new(self.pool)
+            .clear_if_kind(user.id, kind)
+            .await?;
         let revoked = self.revoke_enrollment_sessions(user.id).await?;
-        if window.is_some() || revoked > 0 {
+        if window.is_some() || revoked > 0 || requirement_cleared {
             self.audit(
                 user.organization_id,
                 Some(user.id),
@@ -1024,6 +1129,7 @@ impl<'a> AuthPipeline<'a> {
                     "window": window.as_ref().map(|w| w.id.clone()),
                     "reason": window.as_ref().map(|w| w.reason.clone()),
                     "factor": kind,
+                    "requirement_cleared": requirement_cleared,
                     "sessions_revoked": revoked,
                 }),
             )

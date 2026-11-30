@@ -12,7 +12,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::auth_pipeline::client_info,
+    api::auth_pipeline::{client_info, enrollment_redirect},
     services::{
         auth_pipeline::{AuthPipeline, LoginOutcome, PrimaryIdentity},
         AuthService, SamlService,
@@ -552,7 +552,7 @@ async fn saml_acs(
     }
     let pipeline = AuthPipeline::for_state(&state);
     let outcome = pipeline
-        .start_login(
+        .start_login_allowing_enrollment(
             PrimaryIdentity {
                 user: user.clone(),
                 provider: "saml".to_string(),
@@ -562,6 +562,13 @@ async fn saml_acs(
         )
         .await;
     let callback_url = match outcome {
+        Ok(LoginOutcome::Session(session)) if session.session_scope.is_some() => {
+            tracing::info!(
+                "SAML login of '{}' needs a second factor enrollment first",
+                user.username
+            );
+            enrollment_redirect(&session.access_token, session.expires_in)
+        }
         Ok(LoginOutcome::Session(session)) => {
             tracing::info!(
                 "=== SAML Login Successful === user='{}', redirect='{}'",

@@ -123,7 +123,7 @@ export default function Users() {
     onSuccess: (res) => {
       setEditError(null);
       setMfaNotice(
-        `Enrollment requested. ${mfaKindLabel(res.kind)} can be set up by the user until ${new Date(res.enrollment_grace.expires_at).toLocaleString()}.`
+        `Enrollment required. The user must set up ${mfaKindLabel(res.kind)} at their next sign-in (any provider, including SSO) and cannot use the application until they do.${res.sessions_ended > 0 ? ' Their open sessions were ended.' : ''}`
       );
       queryClient.invalidateQueries({ queryKey: ['users'] });
     },

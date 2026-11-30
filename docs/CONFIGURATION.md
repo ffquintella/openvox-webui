@@ -496,9 +496,18 @@ ends, a password login of that user gets an enrollment-only session (`202`,
 The first enrolled factor ends the window and the session, and the user signs
 in again with the new factor. `enrollment_grace_on_policy: true` also opens
 one window, once per account that never had one, when a policy first stops a
-user with nothing enrolled. Single sign-on logins keep the denial. Keep the
-window short: while it is open the password alone can enroll the account's
-factor.
+user with nothing enrolled. Single sign-on logins (SAML, OIDC) are offered the
+same enrollment-only session through a redirect to `/login#enrollment_token=...`.
+Keep the window short: while it is open the password alone can enroll the
+account's factor.
+
+An administrator can also require one user to enroll a factor
+(`POST /api/v1/users/{id}/factors/require` with `kind: totp|webauthn`,
+withdrawn with `DELETE` on the same path). Unlike a grace window this needs
+neither `enrollment_grace_secs` nor a matching policy and never expires: the
+user's open sessions end, and every later sign-in, whatever the provider, ends
+in an enrollment-only session limited to the requested factor kind until it is
+enrolled.
 
 Second factors can also come from plugins, such as the mfa-fido2 security-key
 module (factor id `mfa-fido2:security-key`). Disabling or uninstalling such a

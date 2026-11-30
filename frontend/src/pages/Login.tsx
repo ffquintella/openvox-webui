@@ -87,6 +87,25 @@ export default function Login() {
   const samlEnabled = serverInfo?.saml?.enabled && serverInfo?.saml?.configured;
   const samlLoginUrl = serverInfo?.saml?.login_url;
 
+  // SSO sign-in that must enroll a second factor first: the enrollment-only
+  // token arrives in the URL fragment (never sent to the server or logged).
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const token = params.get('enrollment_token');
+    if (!token) return;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+      setEnrollmentSessionToken(token);
+      setEnrollment({
+        username: payload.username ?? '',
+        expiresIn: Number(params.get('expires_in')) || 900,
+      });
+    } catch {
+      setError('Failed to process SSO login');
+    }
+  }, []);
+
   // Handle SSO callback - check for tokens in URL from SAML redirect
   useEffect(() => {
     const accessToken = searchParams.get('access_token');
