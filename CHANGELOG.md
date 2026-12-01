@@ -11,6 +11,11 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [0.60.2] - 2026-12-01
+
+### Fixed
+- A user who has a second factor enrolled (YubiKey, authenticator app, plugin factor) is now always asked for it at sign-in, including through SAML and OIDC. The sign-in level used to come from MFA policies alone, so an enrolled user outside every policy got a session on the IdP assertion alone and the factor was never requested. An enrolled usable factor now raises the required level to at least 2 for every provider; policies can still require more (such as phishing resistance), and an IdP that asserts MFA (`asserts_mfa`) still satisfies level 2. Users with no factor enrolled are unaffected.
+
 ## [0.60.1] - 2026-11-30
 
 ### Security

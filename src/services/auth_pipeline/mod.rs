@@ -716,7 +716,13 @@ impl<'a> AuthPipeline<'a> {
             .await
             .unwrap_or_else(|_| vec![user.role.clone()]);
         let policies = policy::list(self.pool, user.organization_id).await?;
-        let required = policy::required_acr(&policies, &roles, &ident.provider);
+        let enrolled = self.usable_kinds(user.id).await?;
+        // Enrolling a factor opts the account into using it: a policy can
+        // raise the bar further but never leaves an enrolled user at level 1.
+        let mut required = policy::required_acr(&policies, &roles, &ident.provider);
+        if !enrolled.is_empty() {
+            required = required.max(ACR_MFA);
+        }
         let reached = acr_of(&ident.amr);
 
         if reached >= required {
@@ -725,7 +731,6 @@ impl<'a> AuthPipeline<'a> {
             )));
         }
 
-        let enrolled = self.usable_kinds(user.id).await?;
         if enrolled.is_empty() {
             let break_glass = ident.provider == "local"
                 && roles

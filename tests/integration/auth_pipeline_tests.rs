@@ -1724,8 +1724,12 @@ mod enrollment_required {
         let token = enrollment_token(&app).await;
         enroll_totp(&app, &token).await;
 
-        // The enrollment-only session ended; a normal sign-in works again.
-        login_viewer(&app).await.assert_ok();
+        // The enrollment-only session ended; the next sign-in is a normal
+        // one and now asks for the factor just enrolled.
+        let r = login_viewer(&app).await;
+        r.assert_status(StatusCode::ACCEPTED);
+        let body: Value = r.json();
+        assert_eq!(body["status"], "mfa_required", "{body}");
         let left: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM auth_enrollment_required WHERE user_id = ?")
                 .bind(viewer_id.to_string())
@@ -1914,5 +1918,72 @@ mod stream_tickets {
         )
         .await;
         r.assert_status(StatusCode::UNAUTHORIZED);
+    }
+}
+
+mod enrolled_factor_is_required {
+    use super::*;
+    use openvox_webui::services::auth_pipeline::{
+        AuthPipeline, ClientInfo, LoginOutcome, PrimaryIdentity,
+    };
+
+    async fn outcome(app: &TestApp, user: Uuid, provider: &str, amr: &[&str]) -> LoginOutcome {
+        let user = AuthService::new(app.state.db.clone())
+            .get_user_by_id(&user)
+            .await
+            .unwrap()
+            .unwrap();
+        AuthPipeline::new(&app.state.db, &app.state.config)
+            .start_login(
+                PrimaryIdentity {
+                    user,
+                    provider: provider.into(),
+                    amr: amr.iter().map(|s| s.to_string()).collect(),
+                },
+                &ClientInfo::default(),
+            )
+            .await
+            .unwrap()
+    }
+
+    // No policy matches: having a factor enrolled is enough to require it.
+    #[tokio::test]
+    async fn an_sso_login_challenges_a_user_with_an_enrolled_factor() {
+        let app = TestApp::new().await;
+        prepare_admin(&app).await;
+        let (id, token) = add_viewer(&app).await;
+        enroll_totp(&app, &token).await;
+
+        assert!(matches!(
+            outcome(&app, id, "saml", &["fed"]).await,
+            LoginOutcome::Challenge(_)
+        ));
+        assert!(matches!(
+            outcome(&app, id, "oidc", &["fed"]).await,
+            LoginOutcome::Challenge(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_idp_asserted_second_factor_still_satisfies_it() {
+        let app = TestApp::new().await;
+        prepare_admin(&app).await;
+        let (id, token) = add_viewer(&app).await;
+        enroll_totp(&app, &token).await;
+        assert!(matches!(
+            outcome(&app, id, "saml", &["fed", "mfa"]).await,
+            LoginOutcome::Session(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_user_without_a_factor_is_unaffected() {
+        let app = TestApp::new().await;
+        prepare_admin(&app).await;
+        let (id, _) = add_viewer(&app).await;
+        assert!(matches!(
+            outcome(&app, id, "saml", &["fed"]).await,
+            LoginOutcome::Session(_)
+        ));
     }
 }
