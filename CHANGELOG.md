@@ -11,6 +11,11 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-01
+
+### Fixed
+- The OpenVox version selector on the Add Node page now renders as a bordered combo box instead of borderless text.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added

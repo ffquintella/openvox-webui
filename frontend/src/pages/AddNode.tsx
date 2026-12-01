@@ -190,7 +190,7 @@ export default function AddNode() {
             id="openvox-version"
             value={openvoxVersion}
             onChange={(e) => setSelectedVersion(e.target.value)}
-            className="mt-1 block w-40 rounded border-gray-300 text-sm focus:border-primary-500 focus:ring-primary-500"
+            className="mt-1 block w-56 px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
           >
             {supportedVersions.map((v) => (
               <option key={v} value={v}>
