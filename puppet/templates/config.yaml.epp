@@ -94,6 +94,7 @@
   Optional[String] $node_bootstrap_openvox_server_url,
   Optional[String] $node_bootstrap_repository_base_url,
   String $node_bootstrap_agent_package_name,
+  String $node_bootstrap_openvox_version,
   # Classification parameters
   Optional[String] $classification_key,
   # Pagination parameters
@@ -395,10 +396,12 @@ node_bootstrap:
   repository_base_url: "<%= $node_bootstrap_repository_base_url %>"
 <% } -%>
   agent_package_name: "<%= $node_bootstrap_agent_package_name %>"
+  openvox_version: "<%= $node_bootstrap_openvox_version %>"
 <% } else { -%>
 # Node Bootstrap (disabled - openvox_server_url not configured)
 # node_bootstrap:
 #   openvox_server_url: "openvox.example.com"
-#   repository_base_url: "https://yum.voxpupuli.org/openvox8"
+#   repository_base_url: "https://yum.voxpupuli.org/openvox9"
 #   agent_package_name: "openvox-agent"
+#   openvox_version: "9"
 <% } -%>

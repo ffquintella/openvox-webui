@@ -1,6 +1,6 @@
 {
   "name": "openvox-webui-frontend",
-  "version": "0.60.2",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {

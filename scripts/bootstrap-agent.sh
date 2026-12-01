@@ -34,9 +34,16 @@ set -e
 OPENVOX_SERVER="{{OPENVOX_SERVER}}"
 REPO_BASE_URL="{{REPO_BASE_URL}}"
 PACKAGE_NAME="{{PACKAGE_NAME}}"
+OPENVOX_VERSION="{{OPENVOX_VERSION}}"   # OpenVox major release: 8 or 9 (9 is the default)
+
+# Supported OpenVox major releases and the default one
+DEFAULT_OPENVOX_VERSION="9"
+SUPPORTED_OPENVOX_VERSIONS="8 9"
 
 # Default Vox Pupuli repository configuration
-DEFAULT_YUM_REPO="https://yum.voxpupuli.org/openvox8"
+# The YUM repository path depends on the OpenVox major release; it is set by
+# apply_openvox_version() once the release has been chosen.
+DEFAULT_YUM_REPO=""
 DEFAULT_APT_REPO="https://apt.voxpupuli.org"  # APT uses release packages from apt.voxpupuli.org
 
 # Colors for output
@@ -162,6 +169,34 @@ detect_os() {
     fi
 }
 
+# Validate the requested OpenVox major release and derive the repository URLs
+apply_openvox_version() {
+    # An unconfigured placeholder (or an empty value) means "use the default".
+    # The placeholder is split so the template engine does not rewrite it.
+    local placeholder="{{OPENVOX_VERSION"
+    placeholder="${placeholder}}}"
+    if [ -z "${OPENVOX_VERSION}" ] || [ "${OPENVOX_VERSION}" = "${placeholder}" ]; then
+        OPENVOX_VERSION="$DEFAULT_OPENVOX_VERSION"
+    fi
+
+    # Accept "8", "9", "openvox8" and "v9"
+    OPENVOX_VERSION="${OPENVOX_VERSION#openvox}"
+    OPENVOX_VERSION="${OPENVOX_VERSION#v}"
+
+    local supported=false v
+    for v in $SUPPORTED_OPENVOX_VERSIONS; do
+        if [ "$OPENVOX_VERSION" = "$v" ]; then
+            supported=true
+        fi
+    done
+    if [ "$supported" != true ]; then
+        log_error "Unsupported OpenVox version: ${OPENVOX_VERSION} (supported: ${SUPPORTED_OPENVOX_VERSIONS})"
+        exit 1
+    fi
+
+    DEFAULT_YUM_REPO="https://yum.voxpupuli.org/openvox${OPENVOX_VERSION}"
+}
+
 setup_yum_repo() {
     log_step "Setting up YUM/DNF repository..."
 
@@ -281,7 +316,7 @@ setup_apt_repo() {
     else
         # Use default Vox Pupuli OpenVox repository
         # Try using release package first, fall back to manual configuration if needed
-        local release_package="openvox8-release-${dist_id}.deb"
+        local release_package="openvox${OPENVOX_VERSION}-release-${dist_id}.deb"
         local release_url="${DEFAULT_APT_REPO}/${release_package}"
         local use_manual_config=false
 
@@ -320,11 +355,11 @@ setup_apt_repo() {
             }
 
             # Create APT source configuration using DEB822 format (modern format)
-            cat > /etc/apt/sources.list.d/openvox8.sources << EOF
+            cat > /etc/apt/sources.list.d/openvox${OPENVOX_VERSION}.sources << EOF
 Types: deb
 URIs: ${DEFAULT_APT_REPO}
 Suites: ${dist_id}
-Components: openvox8
+Components: openvox${OPENVOX_VERSION}
 Signed-By: /usr/share/keyrings/openvox-keyring.gpg
 EOF
 
@@ -459,12 +494,14 @@ show_help() {
     echo ""
     echo "Options:"
     echo "  --non-interactive    Run without prompts (for automated deployments)"
+    echo "  --openvox-version N  OpenVox major release to install: 8 or 9 (default: ${DEFAULT_OPENVOX_VERSION})"
     echo "  --dry-run           Show what would be done without making changes"
     echo "  --help, -h          Show this help message"
     echo ""
     echo "Environment Variables:"
     echo "  OPENVOX_SERVER      Override the OpenVox server URL"
     echo "  PACKAGE_NAME        Override the package to install"
+    echo "  OPENVOX_VERSION_OVERRIDE  OpenVox major release: 8 or 9 (same as --openvox-version)"
     echo ""
     echo "Supported Operating Systems:"
     echo "  - RHEL/CentOS/Rocky/AlmaLinux/Oracle Linux 7, 8, 9"
@@ -490,6 +527,18 @@ while [[ $# -gt 0 ]]; do
             DRY_RUN=true
             shift
             ;;
+        --openvox-version)
+            if [ -z "${2:-}" ]; then
+                log_error "--openvox-version requires a value (8 or 9)"
+                exit 1
+            fi
+            OPENVOX_VERSION_CLI="$2"
+            shift 2
+            ;;
+        --openvox-version=*)
+            OPENVOX_VERSION_CLI="${1#*=}"
+            shift
+            ;;
         --help|-h)
             show_help
             exit 0
@@ -502,7 +551,13 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Allow environment variable overrides
+# Allow environment variable overrides (the command line wins over the environment)
+if [ -n "${OPENVOX_VERSION_OVERRIDE:-}" ]; then
+    OPENVOX_VERSION="$OPENVOX_VERSION_OVERRIDE"
+fi
+if [ -n "${OPENVOX_VERSION_CLI:-}" ]; then
+    OPENVOX_VERSION="$OPENVOX_VERSION_CLI"
+fi
 if [ -n "${OPENVOX_SERVER_OVERRIDE:-}" ]; then
     OPENVOX_SERVER="$OPENVOX_SERVER_OVERRIDE"
 fi
@@ -513,6 +568,9 @@ fi
 # Main execution
 main() {
     print_banner
+
+    apply_openvox_version
+    log_info "OpenVox version: ${OPENVOX_VERSION}"
 
     # Check if running as root
     if [ "$(id -u)" -ne 0 ]; then
@@ -536,7 +594,7 @@ main() {
         detect_os
         echo ""
         echo "Would perform the following steps:"
-        echo "  1. Setup package repository for $OS_FAMILY ($REPO_PATH)"
+        echo "  1. Setup OpenVox ${OPENVOX_VERSION} package repository for $OS_FAMILY ($REPO_PATH)"
         echo "  2. Install ${PACKAGE_NAME}"
         echo "  3. Configure puppet.conf with server: ${OPENVOX_SERVER}"
         echo "  4. Enable puppet service"

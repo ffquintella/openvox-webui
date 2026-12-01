@@ -305,6 +305,10 @@
 # @param node_bootstrap_agent_package_name
 #   Name of the agent package to install on new nodes.
 #
+# @param node_bootstrap_openvox_version
+#   OpenVox major release the bootstrap scripts install on new nodes: '8' or '9'.
+#   Defaults to '9'.
+#
 # @param classification_key
 #   Shared key for authenticating to the classification API (/classify endpoint).
 #   Must match the CLASSIFICATION_SHARED_KEY configured on the OpenVox WebUI server.
@@ -373,7 +377,7 @@
 #   class { 'openvox_webui':
 #     node_bootstrap_openvox_server_url => 'openvox.example.com',
 #     # Optional: use custom repository instead of Vox Pupuli defaults
-#     # node_bootstrap_repository_base_url => 'https://yum.example.com/openvox8',
+#     # node_bootstrap_repository_base_url => 'https://yum.example.com/openvox9',
 #   }
 #
 # @example Configuring classification endpoint with shared key authentication
@@ -542,6 +546,7 @@ class openvox_webui (
   Optional[String[1]]                 $node_bootstrap_openvox_server_url    = undef,
   Optional[String[1]]                 $node_bootstrap_repository_base_url  = undef,
   String[1]                           $node_bootstrap_agent_package_name   = 'openvox-agent',
+  Enum['8', '9']                      $node_bootstrap_openvox_version      = '9',
 
   # Classification endpoint settings
   Optional[String[1]]                 $classification_key                  = undef,

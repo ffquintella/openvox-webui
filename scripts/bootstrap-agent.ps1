@@ -23,6 +23,10 @@
 .PARAMETER DryRun
     Show what the script would do without making changes.
 
+.PARAMETER OpenVoxVersion
+    OpenVox major release to install: 8 or 9. Defaults to 9 unless the
+    OpenVox WebUI server was configured with another release.
+
 .EXAMPLE
     # Download and run via PowerShell:
     iex (iwr 'https://your-openvox-webui/api/v1/bootstrap/windows-script').Content
@@ -30,6 +34,10 @@
     # Non-interactive:
     $script = (iwr 'https://your-openvox-webui/api/v1/bootstrap/windows-script').Content
     & ([scriptblock]::Create($script)) -NonInteractive
+
+    # Install OpenVox 8 instead of the default (9):
+    $script = (iwr 'https://your-openvox-webui/api/v1/bootstrap/windows-script').Content
+    & ([scriptblock]::Create($script)) -OpenVoxVersion 8
 
     # Dry run:
     $script = (iwr 'https://your-openvox-webui/api/v1/bootstrap/windows-script').Content
@@ -41,7 +49,8 @@
 
 param(
     [switch]$NonInteractive,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$OpenVoxVersion
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,9 +61,14 @@ $RebootRequired = $false
 # Configuration (injected by OpenVox WebUI)
 $OPENVOX_SERVER = "{{OPENVOX_SERVER}}"
 $PACKAGE_NAME = "{{PACKAGE_NAME}}"
+$OPENVOX_VERSION = "{{OPENVOX_VERSION}}"   # OpenVox major release: 8 or 9 (9 is the default)
 
-# Download repository
-$DOWNLOAD_BASE_URL = "https://downloads.voxpupuli.org/windows/openvox8"
+# Supported OpenVox major releases and the default one
+$DEFAULT_OPENVOX_VERSION = "9"
+$SUPPORTED_OPENVOX_VERSIONS = @("8", "9")
+
+# Download repository (set by Resolve-OpenVoxVersion once the release is chosen)
+$DOWNLOAD_BASE_URL = ""
 
 # Paths
 $PUPPET_INSTALL_DIR = "C:\Program Files\Puppet Labs\Puppet"
@@ -120,11 +134,42 @@ function Test-Administrator {
 }
 
 # ============================================================================
+# Choose the OpenVox major release (8 or 9)
+# ============================================================================
+
+function Resolve-OpenVoxVersion {
+    # The -OpenVoxVersion parameter wins over the value injected by the WebUI.
+    $requested = $OPENVOX_VERSION
+    if (-not [string]::IsNullOrWhiteSpace($OpenVoxVersion)) {
+        $requested = $OpenVoxVersion
+    }
+
+    # An unconfigured placeholder (or an empty value) means "use the default".
+    # The placeholder is split so the WebUI's substitution does not rewrite it.
+    $placeholder = "{{OPENVOX_VERSION" + "}}"
+    if ([string]::IsNullOrWhiteSpace($requested) -or $requested -eq $placeholder) {
+        $requested = $DEFAULT_OPENVOX_VERSION
+    }
+
+    # Accept "8", "9", "openvox8" and "v9"
+    $requested = ($requested.Trim() -replace "^openvox", "" -replace "^v", "")
+
+    if ($SUPPORTED_OPENVOX_VERSIONS -notcontains $requested) {
+        Write-Err "Unsupported OpenVox version: $requested (supported: $($SUPPORTED_OPENVOX_VERSIONS -join ', '))"
+        exit 1
+    }
+
+    $script:OPENVOX_VERSION = $requested
+    $script:DOWNLOAD_BASE_URL = "https://downloads.voxpupuli.org/windows/openvox$requested"
+    Write-Info "OpenVox version: $requested"
+}
+
+# ============================================================================
 # Find latest MSI version from download repository
 # ============================================================================
 
 function Get-LatestMsiUrl {
-    Write-Step "Discovering latest OpenVox Agent version..."
+    Write-Step "Discovering latest OpenVox $OPENVOX_VERSION Agent version..."
 
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -598,6 +643,8 @@ function Invoke-InitialPuppetRun {
 function Main {
     Write-Banner
 
+    Resolve-OpenVoxVersion
+
     # Validate configuration
     # Note: the sentinel is split so it is not itself replaced by the WebUI's
     # placeholder substitution (which rewrites every "{{OPENVOX_SERVER}}").
@@ -612,7 +659,7 @@ function Main {
     if (-not $NonInteractive -and -not $DryRun) {
         Write-Host ""
         Write-Host "This script will:" -ForegroundColor White
-        Write-Host "  1. Download the latest OpenVox Agent MSI" -ForegroundColor White
+        Write-Host "  1. Download the latest OpenVox $OPENVOX_VERSION Agent MSI" -ForegroundColor White
         Write-Host "  2. Install the agent silently" -ForegroundColor White
         Write-Host "  3. Configure puppet.conf with server: $OPENVOX_SERVER" -ForegroundColor White
         Write-Host "  4. Submit a certificate signing request" -ForegroundColor White

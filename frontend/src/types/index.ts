@@ -2602,6 +2602,10 @@ export interface BootstrapConfigResponse {
   openvox_server_url?: string | null;
   repository_base_url?: string | null;
   agent_package_name: string;
+  /** Default OpenVox major release installed by the scripts ("8" or "9") */
+  openvox_version?: string;
+  /** OpenVox major releases a script download can select with ?version= */
+  supported_openvox_versions?: string[];
   webui_url: string;
 }
 

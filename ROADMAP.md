@@ -124,6 +124,7 @@ Status: Phases 1-9 are complete and deployed (M1-M11); Phase 10 (application inv
 - [x] T39 Add compliance and drift baseline editors
 - [x] T40 Detect CVE vulnerabilities from NVD and CISA KEV
 - [x] T41 Alert on update-job failures with configurable max runtime
+- [x] T129 Install OpenVox 9 by default and let bootstrap scripts select OpenVox 8
 
 ## [M12] Inventory Schema and Transport
 > outcome: Agents submit inventory to an authenticated ingestion API that stores it in a dedicated database.

@@ -11,6 +11,14 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-01
+
+### Added
+- The agent bootstrap scripts (Linux `bootstrap-agent.sh` and Windows `bootstrap-agent.ps1`) now support both OpenVox 8 and OpenVox 9, and install **OpenVox 9 by default** (they used to be pinned to OpenVox 8). Pick the release with `node_bootstrap.openvox_version` (`NODE_BOOTSTRAP_OPENVOX_VERSION`, Puppet parameter `node_bootstrap_openvox_version`), per download with `?version=8` on `/api/v1/bootstrap/script` and `/api/v1/bootstrap/windows-script`, or when running the script with `--openvox-version 8` / `OPENVOX_VERSION_OVERRIDE=8` (Linux) or `-OpenVoxVersion 8` (Windows). An unsupported value is rejected. The repository, release package (`openvox<N>-release-*`) and APT component follow the chosen release. `GET /api/v1/bootstrap/config` reports `openvox_version` and `supported_openvox_versions`, and the Add Node page has an OpenVox version selector.
+
+### Changed
+- Nodes bootstrapped without choosing a version now get OpenVox 9 instead of OpenVox 8. To keep installing OpenVox 8, set `node_bootstrap.openvox_version: "8"`. A custom `repository_base_url` is still used as given and must match the chosen release.
+
 ## [0.60.2] - 2026-12-01
 
 ### Fixed

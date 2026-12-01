@@ -20,6 +20,8 @@ export default function AddNode() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [ignoreSsl, setIgnoreSsl] = useState(false);
+  // OpenVox major release to install; null means "the server's default"
+  const [selectedVersion, setSelectedVersion] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchConfig = async () => {
@@ -43,7 +45,17 @@ export default function AddNode() {
   // When SSL validation is disabled, use curl's -k (insecure) flag on Linux
   // and a permissive certificate validation callback on Windows.
   const curlFlags = ignoreSsl ? '-ksSL' : '-sSL';
-  const curlCommand = `curl ${curlFlags} ${protocol}//${serverHost}/api/v1/bootstrap/script | sudo bash`;
+  // OpenVox 9 is the default release; the scripts install whatever release the
+  // server is configured for unless ?version= asks for another one.
+  const defaultVersion = config?.openvox_version || '9';
+  const supportedVersions = config?.supported_openvox_versions ?? ['8', '9'];
+  const openvoxVersion = selectedVersion ?? defaultVersion;
+  const versionQuery = openvoxVersion === defaultVersion ? '' : `?version=${openvoxVersion}`;
+  const scriptUrl = `${protocol}//${serverHost}/api/v1/bootstrap/script${versionQuery}`;
+  const windowsScriptUrl = `${protocol}//${serverHost}/api/v1/bootstrap/windows-script${versionQuery}`;
+  // The URL is quoted when it carries a query string so shells do not glob the "?"
+  const curlUrl = versionQuery ? `'${scriptUrl}'` : scriptUrl;
+  const curlCommand = `curl ${curlFlags} ${curlUrl} | sudo bash`;
 
   // When SSL validation is disabled, use Invoke-WebRequest's -SkipCertificateCheck
   // flag (works better than the ServicePointManager callback). Otherwise ensure a
@@ -52,7 +64,7 @@ export default function AddNode() {
   const winTlsPrefix = ignoreSsl
     ? ''
     : '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; ';
-  const windowsCommand = `${winTlsPrefix}iex (iwr ${winIwrFlags}'${protocol}//${serverHost}/api/v1/bootstrap/windows-script').Content`;
+  const windowsCommand = `${winTlsPrefix}iex (iwr ${winIwrFlags}'${windowsScriptUrl}').Content`;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(curlCommand);
@@ -149,6 +161,13 @@ export default function AddNode() {
               {config?.agent_package_name || 'openvox-agent'}
             </span>
           </div>
+          <div className="flex justify-between py-2 border-b border-gray-100">
+            <span className="text-gray-500">OpenVox version</span>
+            <span className="font-medium text-gray-900">
+              {openvoxVersion}
+              {openvoxVersion === defaultVersion && ' (default)'}
+            </span>
+          </div>
           {config?.repository_base_url && (
             <div className="flex justify-between py-2 border-b border-gray-100 md:col-span-2">
               <span className="text-gray-500">Repository URL</span>
@@ -163,6 +182,29 @@ export default function AddNode() {
       {/* Bootstrap Options */}
       <div className="card mb-6">
         <h2 className="text-lg font-semibold mb-4">Options</h2>
+        <div className="mb-4">
+          <label htmlFor="openvox-version" className="block font-medium text-gray-900">
+            OpenVox version
+          </label>
+          <select
+            id="openvox-version"
+            value={openvoxVersion}
+            onChange={(e) => setSelectedVersion(e.target.value)}
+            className="mt-1 block w-40 rounded border-gray-300 text-sm focus:border-primary-500 focus:ring-primary-500"
+          >
+            {supportedVersions.map((v) => (
+              <option key={v} value={v}>
+                OpenVox {v}
+                {v === defaultVersion ? ' (default)' : ''}
+              </option>
+            ))}
+          </select>
+          <span className="block text-sm text-gray-500 mt-0.5">
+            Major release the bootstrap script installs. Adds{' '}
+            <code className="bg-gray-100 px-1 rounded">?version=N</code> to the script URL when it
+            differs from the server default.
+          </span>
+        </div>
         <label className="flex items-start gap-3 cursor-pointer">
           <input
             type="checkbox"
@@ -289,7 +331,7 @@ export default function AddNode() {
             <h3 className="font-medium text-gray-700 mb-2">Non-Interactive Mode</h3>
             <p className="text-gray-600 text-sm mb-2">For automated deployments:</p>
             <pre className="bg-gray-100 text-gray-800 p-3 rounded-lg font-mono text-sm overflow-x-auto">
-              {`${winTlsPrefix}$script = (iwr ${winIwrFlags}'${protocol}//${serverHost}/api/v1/bootstrap/windows-script').Content; & ([scriptblock]::Create($script)) -NonInteractive`}
+              {`${winTlsPrefix}$script = (iwr ${winIwrFlags}'${windowsScriptUrl}').Content; & ([scriptblock]::Create($script)) -NonInteractive`}
             </pre>
           </div>
           <div>
@@ -298,7 +340,7 @@ export default function AddNode() {
               To see what the script will do without making changes:
             </p>
             <pre className="bg-gray-100 text-gray-800 p-3 rounded-lg font-mono text-sm overflow-x-auto">
-              {`${winTlsPrefix}$script = (iwr ${winIwrFlags}'${protocol}//${serverHost}/api/v1/bootstrap/windows-script').Content; & ([scriptblock]::Create($script)) -DryRun`}
+              {`${winTlsPrefix}$script = (iwr ${winIwrFlags}'${windowsScriptUrl}').Content; & ([scriptblock]::Create($script)) -DryRun`}
             </pre>
           </div>
         </div>

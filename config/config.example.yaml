@@ -248,11 +248,17 @@ rbac:
 #
 #   # Custom repository base URL for OpenVox/Puppet packages
 #   # If not set, the script will use default Vox Pupuli repositories:
-#   #   - YUM: https://yum.voxpupuli.org/openvox8
+#   #   - YUM: https://yum.voxpupuli.org/openvox<openvox_version>
 #   #   - APT: https://apt.voxpupuli.org
-#   # For custom YUM-based repos: "https://yum.example.com/openvox8"
-#   # For custom APT-based repos: "https://apt.example.com/openvox8"
-#   # repository_base_url: "https://yum.voxpupuli.org/openvox8"
+#   # For custom YUM-based repos: "https://yum.example.com/openvox9"
+#   # For custom APT-based repos: "https://apt.example.com/openvox9"
+#   # A custom URL is used as given, so it must already match the chosen OpenVox release.
+#   # repository_base_url: "https://yum.voxpupuli.org/openvox9"
+#
+#   # OpenVox major release the scripts install: "8" or "9" (default: "9").
+#   # A download can still pick the other release with ?version=8, and the
+#   # script itself accepts --openvox-version 8 (Windows: -OpenVoxVersion 8).
+#   openvox_version: "9"
 #
 #   # Package name to install (default: openvox-agent)
 #   agent_package_name: "openvox-agent"

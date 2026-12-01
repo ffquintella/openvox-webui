@@ -1817,10 +1817,36 @@ pub struct NodeBootstrapConfig {
     /// Package name to install (default: "openvox-agent")
     #[serde(default = "default_agent_package_name")]
     pub agent_package_name: String,
+    /// OpenVox major release the bootstrap scripts install: "8" or "9"
+    /// (default: "9"). Individual downloads can still pick the other release
+    /// with `?version=8`.
+    #[serde(default = "default_openvox_version")]
+    pub openvox_version: String,
 }
 
 fn default_agent_package_name() -> String {
     "openvox-agent".to_string()
+}
+
+/// OpenVox major releases the bootstrap scripts can install
+pub const SUPPORTED_OPENVOX_VERSIONS: [&str; 2] = ["8", "9"];
+
+/// Default OpenVox major release for the bootstrap scripts
+pub const DEFAULT_OPENVOX_VERSION: &str = "9";
+
+fn default_openvox_version() -> String {
+    DEFAULT_OPENVOX_VERSION.to_string()
+}
+
+/// Normalise an OpenVox major release ("9", "v9", "openvox9" all mean 9).
+/// Returns `None` when it is not a supported release.
+pub fn normalize_openvox_version(value: &str) -> Option<String> {
+    let v = value.trim().to_ascii_lowercase();
+    let v = v.strip_prefix("openvox").unwrap_or(&v);
+    let v = v.strip_prefix('v').unwrap_or(v);
+    SUPPORTED_OPENVOX_VERSIONS
+        .contains(&v)
+        .then(|| v.to_string())
 }
 
 /// Classification endpoint configuration
@@ -2007,6 +2033,7 @@ impl Default for NodeBootstrapConfig {
             openvox_server_url: None,
             repository_base_url: None,
             agent_package_name: default_agent_package_name(),
+            openvox_version: default_openvox_version(),
         }
     }
 }
@@ -2624,6 +2651,20 @@ impl AppConfig {
                 .node_bootstrap
                 .get_or_insert_with(NodeBootstrapConfig::default);
             bootstrap.agent_package_name = name;
+        }
+        if let Ok(version) = std::env::var("NODE_BOOTSTRAP_OPENVOX_VERSION") {
+            match normalize_openvox_version(&version) {
+                Some(v) => {
+                    let bootstrap = self
+                        .node_bootstrap
+                        .get_or_insert_with(NodeBootstrapConfig::default);
+                    bootstrap.openvox_version = v;
+                }
+                None => tracing::warn!(
+                    "Ignoring NODE_BOOTSTRAP_OPENVOX_VERSION={:?}: supported values are 8 and 9",
+                    version
+                ),
+            }
         }
 
         // Classification endpoint overrides

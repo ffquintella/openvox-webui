@@ -7,15 +7,49 @@
 //! so that new nodes can easily download and run the bootstrap script.
 
 use axum::{
-    extract::State,
+    extract::{Query, State},
     http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::config::{
+    normalize_openvox_version, NodeBootstrapConfig, DEFAULT_OPENVOX_VERSION,
+    SUPPORTED_OPENVOX_VERSIONS,
+};
 use crate::AppState;
+
+/// Query parameters accepted by the bootstrap script endpoints
+#[derive(Debug, Deserialize, Default)]
+pub struct ScriptQuery {
+    /// OpenVox major release to install (`8` or `9`); overrides the configured default
+    pub version: Option<String>,
+}
+
+/// Pick the OpenVox major release for a script download: the `?version=`
+/// query parameter, else the configured value, else the default (9).
+fn resolve_openvox_version(
+    query: &ScriptQuery,
+    config: Option<&NodeBootstrapConfig>,
+) -> Result<String, (StatusCode, String)> {
+    if let Some(requested) = query.version.as_deref() {
+        return normalize_openvox_version(requested).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "Unsupported OpenVox version '{}'. Supported versions: {}",
+                    requested,
+                    SUPPORTED_OPENVOX_VERSIONS.join(", ")
+                ),
+            )
+        });
+    }
+    Ok(config
+        .and_then(|c| normalize_openvox_version(&c.openvox_version))
+        .unwrap_or_else(|| DEFAULT_OPENVOX_VERSION.to_string()))
+}
 
 /// Public routes (no authentication required)
 pub fn public_routes() -> Router<AppState> {
@@ -34,6 +68,10 @@ pub struct BootstrapConfigResponse {
     pub repository_base_url: Option<String>,
     /// Package name to install
     pub agent_package_name: String,
+    /// Default OpenVox major release installed by the scripts ("8" or "9")
+    pub openvox_version: String,
+    /// OpenVox major releases a script download can select with `?version=`
+    pub supported_openvox_versions: Vec<String>,
     /// WebUI URL (for display in instructions)
     pub webui_url: String,
 }
@@ -62,6 +100,13 @@ pub async fn get_bootstrap_config(State(state): State<AppState>) -> Json<Bootstr
         agent_package_name: config
             .map(|c| c.agent_package_name.clone())
             .unwrap_or_else(|| "openvox-agent".to_string()),
+        openvox_version: config
+            .and_then(|c| normalize_openvox_version(&c.openvox_version))
+            .unwrap_or_else(|| DEFAULT_OPENVOX_VERSION.to_string()),
+        supported_openvox_versions: SUPPORTED_OPENVOX_VERSIONS
+            .iter()
+            .map(|v| v.to_string())
+            .collect(),
         webui_url,
     })
 }
@@ -70,8 +115,16 @@ pub async fn get_bootstrap_config(State(state): State<AppState>) -> Json<Bootstr
 ///
 /// Returns a dynamically generated bootstrap shell script.
 /// The script will detect the OS and install/configure the OpenVox agent.
-pub async fn get_bootstrap_script(State(state): State<AppState>) -> Response {
+/// Installs OpenVox 9 unless configured otherwise; `?version=8` selects OpenVox 8.
+pub async fn get_bootstrap_script(
+    State(state): State<AppState>,
+    Query(query): Query<ScriptQuery>,
+) -> Response {
     let config = state.config.node_bootstrap.as_ref();
+    let version = match resolve_openvox_version(&query, config) {
+        Ok(v) => v,
+        Err(err) => return err.into_response(),
+    };
 
     // Keep the placeholder if not configured - the script will show an error
     let openvox_server = config
@@ -86,7 +139,7 @@ pub async fn get_bootstrap_script(State(state): State<AppState>) -> Response {
         .map(|c| c.agent_package_name.clone())
         .unwrap_or_else(|| "openvox-agent".to_string());
 
-    let script = generate_bootstrap_script(&openvox_server, &repo_url, &package_name);
+    let script = generate_bootstrap_script(&openvox_server, &repo_url, &package_name, &version);
 
     (
         StatusCode::OK,
@@ -106,8 +159,16 @@ pub async fn get_bootstrap_script(State(state): State<AppState>) -> Response {
 ///
 /// Returns a dynamically generated PowerShell bootstrap script for Windows.
 /// The script downloads and installs the OpenVox agent MSI package.
-pub async fn get_windows_bootstrap_script(State(state): State<AppState>) -> Response {
+/// Installs OpenVox 9 unless configured otherwise; `?version=8` selects OpenVox 8.
+pub async fn get_windows_bootstrap_script(
+    State(state): State<AppState>,
+    Query(query): Query<ScriptQuery>,
+) -> Response {
     let config = state.config.node_bootstrap.as_ref();
+    let version = match resolve_openvox_version(&query, config) {
+        Ok(v) => v,
+        Err(err) => return err.into_response(),
+    };
 
     let openvox_server = config
         .and_then(|c| c.openvox_server_url.clone())
@@ -117,7 +178,7 @@ pub async fn get_windows_bootstrap_script(State(state): State<AppState>) -> Resp
         .map(|c| c.agent_package_name.clone())
         .unwrap_or_else(|| "openvox-agent".to_string());
 
-    let script = generate_windows_bootstrap_script(&openvox_server, &package_name);
+    let script = generate_windows_bootstrap_script(&openvox_server, &package_name, &version);
 
     (
         StatusCode::OK,
@@ -134,22 +195,33 @@ pub async fn get_windows_bootstrap_script(State(state): State<AppState>) -> Resp
 }
 
 /// Generate the bootstrap script with configuration values injected
-fn generate_bootstrap_script(openvox_server: &str, repo_url: &str, package_name: &str) -> String {
+fn generate_bootstrap_script(
+    openvox_server: &str,
+    repo_url: &str,
+    package_name: &str,
+    openvox_version: &str,
+) -> String {
     let script_template = include_str!("../../scripts/bootstrap-agent.sh");
 
     script_template
         .replace("{{OPENVOX_SERVER}}", openvox_server)
         .replace("{{REPO_BASE_URL}}", repo_url)
         .replace("{{PACKAGE_NAME}}", package_name)
+        .replace("{{OPENVOX_VERSION}}", openvox_version)
 }
 
 /// Generate the Windows PowerShell bootstrap script with configuration values injected
-fn generate_windows_bootstrap_script(openvox_server: &str, package_name: &str) -> String {
+fn generate_windows_bootstrap_script(
+    openvox_server: &str,
+    package_name: &str,
+    openvox_version: &str,
+) -> String {
     let script_template = include_str!("../../scripts/bootstrap-agent.ps1");
 
     script_template
         .replace("{{OPENVOX_SERVER}}", openvox_server)
         .replace("{{PACKAGE_NAME}}", package_name)
+        .replace("{{OPENVOX_VERSION}}", openvox_version)
 }
 
 #[cfg(test)]
@@ -162,6 +234,7 @@ mod tests {
             "openvox.example.com",
             "https://yum.example.com/openvox",
             "openvox-agent",
+            "9",
         );
 
         assert!(script.contains("openvox.example.com"));
@@ -170,16 +243,67 @@ mod tests {
         assert!(!script.contains("{{OPENVOX_SERVER}}"));
         assert!(!script.contains("{{REPO_BASE_URL}}"));
         assert!(!script.contains("{{PACKAGE_NAME}}"));
+        assert!(!script.contains("{{OPENVOX_VERSION}}"));
+        assert!(script.contains("OPENVOX_VERSION=\"9\""));
+    }
+
+    #[test]
+    fn test_shell_script_version_is_selectable_and_not_hardcoded() {
+        let script = generate_bootstrap_script("openvox.example.com", "", "openvox-agent", "8");
+
+        assert!(script.contains("OPENVOX_VERSION=\"8\""));
+        // Repository paths and release packages follow the chosen release
+        assert!(script.contains("https://yum.voxpupuli.org/openvox${OPENVOX_VERSION}"));
+        assert!(script.contains("openvox${OPENVOX_VERSION}-release-${dist_id}.deb"));
+        assert!(script.contains("Components: openvox${OPENVOX_VERSION}"));
+        assert!(!script.contains("voxpupuli.org/openvox8\""));
+        assert!(script.contains("--openvox-version"));
+        // The unconfigured-placeholder guard survives substitution
+        assert!(script.contains(r#"local placeholder="{{OPENVOX_VERSION""#));
     }
 
     #[test]
     fn test_generate_windows_bootstrap_script_replaces_placeholders() {
-        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent");
+        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent", "9");
 
         assert!(script.contains("openvox.example.com"));
         assert!(script.contains("openvox-agent"));
         assert!(!script.contains("{{OPENVOX_SERVER}}"));
         assert!(!script.contains("{{PACKAGE_NAME}}"));
+        assert!(!script.contains("{{OPENVOX_VERSION}}"));
+        assert!(script.contains(r#"$OPENVOX_VERSION = "9""#));
+    }
+
+    #[test]
+    fn test_windows_script_version_is_selectable() {
+        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent", "8");
+
+        assert!(script.contains(r#"$OPENVOX_VERSION = "8""#));
+        assert!(script.contains("[string]$OpenVoxVersion"));
+        assert!(script.contains(r#"windows/openvox$requested"#));
+        assert!(!script.contains("windows/openvox8\""));
+    }
+
+    #[test]
+    fn test_resolve_openvox_version() {
+        let none = ScriptQuery::default();
+        assert_eq!(resolve_openvox_version(&none, None).unwrap(), "9");
+
+        let cfg = NodeBootstrapConfig {
+            openvox_version: "8".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(resolve_openvox_version(&none, Some(&cfg)).unwrap(), "8");
+
+        let q = ScriptQuery {
+            version: Some("v9".to_string()),
+        };
+        assert_eq!(resolve_openvox_version(&q, Some(&cfg)).unwrap(), "9");
+
+        let bad = ScriptQuery {
+            version: Some("7".to_string()),
+        };
+        assert!(resolve_openvox_version(&bad, None).is_err());
     }
 
     #[test]
@@ -188,7 +312,7 @@ mod tests {
         // itself rewritten by placeholder substitution. Otherwise a configured
         // server turns the guard into `$OPENVOX_SERVER -eq "<server>"`, which is
         // always true and falsely reports the server as unconfigured.
-        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent");
+        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent", "9");
 
         // The split sentinel must survive substitution intact.
         assert!(script.contains(r#""{{OPENVOX_SERVER" + "}}""#));
@@ -201,7 +325,7 @@ mod tests {
         // Regression: the Windows bootstrap must leave the node checking in
         // unattended. That requires the service to be registered, set to start
         // automatically, actually started, and verified as Running.
-        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent");
+        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent", "9");
 
         assert!(script.contains("PUPPET_AGENT_STARTUP_MODE=Automatic"));
         // Startup type is re-asserted after install, since an upgrade over an
@@ -220,7 +344,7 @@ mod tests {
         // Regression: on Windows the confdir is %PROGRAMDATA%\PuppetLabs\puppet\etc.
         // Writing under the install directory produced a puppet.conf the agent
         // never read, so the server and runinterval had no effect.
-        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent");
+        let script = generate_windows_bootstrap_script("openvox.example.com", "openvox-agent", "9");
 
         assert!(script.contains(r#"Join-Path $env:ProgramData "PuppetLabs\puppet\etc""#));
         // The unattended run interval must be configured, like the Linux script.
