@@ -603,8 +603,26 @@ fn validate_hooks(p: &mut Vec<String>, m: &PluginManifest, caps: &BTreeSet<Strin
                 if !valid_local_id(&j.id) || !seen.insert(j.id.clone()) {
                     p.push(format!("job id '{}' is invalid or repeated", j.id));
                 }
-                if let Err(e) = parse_cron(&j.cron) {
-                    p.push(e);
+                if j.cron.is_empty() && j.cron_setting.is_none() {
+                    p.push(format!("job '{}' needs cron or cron_setting", j.id));
+                }
+                if !j.cron.is_empty() {
+                    if let Err(e) = parse_cron(&j.cron) {
+                        p.push(e);
+                    }
+                }
+                if let Some(k) = &j.cron_setting {
+                    let ok = !k.is_empty()
+                        && k.len() <= 128
+                        && k.split('.').all(|seg| {
+                            !seg.is_empty()
+                                && seg
+                                    .bytes()
+                                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                        });
+                    if !ok {
+                        p.push(format!("job '{}': cron_setting '{}' is invalid", j.id, k));
+                    }
                 }
                 if !valid_local_id(&j.handler) {
                     p.push(format!("job handler '{}' is invalid", j.handler));
@@ -1329,7 +1347,14 @@ const PREFIX_CAPABILITIES: &[&str] = &[
     "events:intercept:",
     "secrets:resolve:",
     "ui:slot:",
+    "maintenance:purge:",
+    "maintenance:files:",
 ];
+
+/// Targets of `maintenance:purge:<target>` and areas of
+/// `maintenance:files:<area>`; any other scope is refused at install.
+pub const MAINTENANCE_PURGE_TARGETS: &[&str] = &["audit_log", "report_executions"];
+pub const MAINTENANCE_FILE_AREAS: &[&str] = &["puppet_reports", "log_files"];
 
 fn validate_capability(c: &Capability) -> Result<(), String> {
     let known = EXACT_CAPABILITIES.contains(&c.name.as_str())
@@ -1338,6 +1363,16 @@ fn validate_capability(c: &Capability) -> Result<(), String> {
             .any(|pre| c.name.starts_with(pre) && c.name.len() > pre.len());
     if !known {
         return Err(format!("unknown capability '{}'", c.name));
+    }
+    if let Some(t) = c.name.strip_prefix("maintenance:purge:") {
+        if !MAINTENANCE_PURGE_TARGETS.contains(&t) {
+            return Err(format!("capability '{}' names an unknown target", c.name));
+        }
+    }
+    if let Some(a) = c.name.strip_prefix("maintenance:files:") {
+        if !MAINTENANCE_FILE_AREAS.contains(&a) {
+            return Err(format!("capability '{}' names an unknown area", c.name));
+        }
     }
     if let Some(slot) = c.name.strip_prefix("ui:slot:") {
         if !super::slots::is_known(slot) {
@@ -1505,6 +1540,22 @@ pub fn describe_capability(c: &Capability) -> CapabilityInfo {
             RiskLevel::Medium,
             "Provide node facts in its own namespace (can change classification once an administrator enables it)"
                 .to_string(),
+        ),
+        "maintenance:purge:audit_log" => (
+            RiskLevel::Critical,
+            "Permanently delete audit log entries older than a retention you set (the audit log is tamper evidence; every organization is affected)".to_string(),
+        ),
+        "maintenance:purge:report_executions" => (
+            RiskLevel::High,
+            "Permanently delete stored report results older than a retention you set".to_string(),
+        ),
+        "maintenance:files:puppet_reports" => (
+            RiskLevel::High,
+            "Permanently delete Puppet server report files older than a retention you set".to_string(),
+        ),
+        "maintenance:files:log_files" => (
+            RiskLevel::High,
+            "Permanently delete rotated log files older than a retention you set".to_string(),
         ),
         n if n.starts_with("ui:slot:") => (
             RiskLevel::Low,

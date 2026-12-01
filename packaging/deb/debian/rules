@@ -52,6 +52,16 @@ override_dh_auto_install:
 	install -D -m 644 packaging/systemd/openvox-webui.service \
 		debian/openvox-webui/lib/systemd/system/openvox-webui.service
 
+	# Puppet report clean-up helper (own sub-package)
+	install -D -m 755 contrib/prune-puppet-reports \
+		debian/openvox-webui-puppet-reports-helper/usr/libexec/openvox-webui/prune-puppet-reports
+	install -D -m 644 contrib/prune-puppet-reports.conf.example \
+		debian/openvox-webui-puppet-reports-helper/etc/openvox-webui/prune-puppet-reports.conf
+	install -D -m 644 contrib/systemd/openvox-webui-prune-puppet-reports.socket \
+		debian/openvox-webui-puppet-reports-helper/lib/systemd/system/openvox-webui-prune-puppet-reports.socket
+	install -D -m 644 contrib/systemd/openvox-webui-prune-puppet-reports@.service \
+		debian/openvox-webui-puppet-reports-helper/lib/systemd/system/openvox-webui-prune-puppet-reports@.service
+
 	# Create data and log directories
 	install -d -m 750 debian/openvox-webui/var/lib/openvox-webui
 	install -d -m 750 debian/openvox-webui/var/log/openvox/webui

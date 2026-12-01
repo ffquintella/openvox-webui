@@ -150,7 +150,8 @@ pub struct Interceptor {
 #[derive(Debug, Clone)]
 pub struct PluginJob {
     pub decl: JobDecl,
-    pub schedule: Schedule,
+    /// Parsed `cron` of the manifest (the fallback of `cron_setting`)
+    pub schedule: Option<Schedule>,
 }
 
 /// What one enabled plugin declared, parsed once when the plugin is loaded.
@@ -220,9 +221,13 @@ impl PluginHooks {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|decl| {
-                parse_cron(&decl.cron)
-                    .ok()
-                    .map(|schedule| PluginJob { decl, schedule })
+                let schedule = if decl.cron.is_empty() {
+                    None
+                } else {
+                    Some(parse_cron(&decl.cron).ok()?)
+                };
+                (schedule.is_some() || decl.cron_setting.is_some())
+                    .then_some(PluginJob { decl, schedule })
             })
             .collect();
         Self {

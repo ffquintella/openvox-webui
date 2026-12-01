@@ -13,6 +13,7 @@ pub mod host;
 pub mod interceptors;
 pub mod invoke;
 pub mod jobs;
+pub mod maintenance;
 pub mod manager;
 pub mod manifest;
 pub mod modules;

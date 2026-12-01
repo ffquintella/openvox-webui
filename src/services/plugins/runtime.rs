@@ -87,6 +87,7 @@ events:
 contributes:
   jobs:
     - { id: nightly, cron: "0 3 * * *", handler: on_nightly }
+    - { id: tuned, cron: "0 4 * * *", cron_setting: schedule.cron, handler: on_tuned }
   webhooks:
     - { id: inbound, auth: hmac-sha256, handler: on_hook }
 "#;
@@ -367,6 +368,62 @@ contributes:
                 .call(HandlerKind::Event, "on_event", json!({}));
         let r = invoke_with_timeout(&Slow, call, 20).await;
         assert!(matches!(r, Err(InvokeError::Timeout(20))));
+    }
+
+    #[tokio::test]
+    async fn a_job_can_take_its_cron_from_a_setting() {
+        let e = env(fast()).await;
+        let jobs = &e.rt.jobs;
+        let repo = crate::db::PluginEventsRepository::new(&e.pool);
+        let set = |v: serde_json::Value| {
+            let pool = e.pool.clone();
+            async move {
+                let mut m = serde_json::Map::new();
+                m.insert("schedule.cron".into(), v);
+                crate::db::PluginRepository::new(&pool)
+                    .replace_config("demo", &m, "admin")
+                    .await
+                    .unwrap();
+            }
+        };
+        let cron_of = || async {
+            let v = jobs.list().await.unwrap();
+            v.into_iter().find(|j| j.job_id == "tuned").unwrap().cron
+        };
+        // No setting: the manifest cron.
+        assert_eq!(cron_of().await, "0 4 * * *");
+        jobs.refresh_schedules("demo").await.unwrap();
+        let before = repo
+            .job_state("demo", "tuned")
+            .await
+            .unwrap()
+            .unwrap()
+            .next_run_at;
+        // (a) the stored cron runs instead of the manifest cron.
+        set(json!("30 5 * * *")).await;
+        assert_eq!(cron_of().await, "30 5 * * *");
+        // (b) saving the settings moves next_run_at.
+        jobs.refresh_schedules("demo").await.unwrap();
+        let after = repo
+            .job_state("demo", "tuned")
+            .await
+            .unwrap()
+            .unwrap()
+            .next_run_at;
+        assert_ne!(before, after);
+        assert_eq!(chrono::Timelike::minute(&after.unwrap()), 30);
+        // (c) an invalid stored value falls back; (d) so does one that fires every minute.
+        for bad in [
+            json!("not a cron"),
+            json!("* * * * *"),
+            json!("*/4 * * * *"),
+            json!(7),
+        ] {
+            set(bad).await;
+            assert_eq!(cron_of().await, "0 4 * * *");
+        }
+        assert!(crate::services::plugins::jobs::parse_setting_cron("*/5 * * * *").is_ok());
+        assert!(crate::services::plugins::jobs::parse_setting_cron("* * * * *").is_err());
     }
 
     #[tokio::test]

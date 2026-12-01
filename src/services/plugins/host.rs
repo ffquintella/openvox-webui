@@ -16,6 +16,7 @@ use tokio::runtime::Handle;
 use super::events::EventBus;
 use super::facts::FactError;
 use super::filter::pattern_matches;
+use super::maintenance::Maintenance;
 use super::manager::PluginManager;
 use super::manifest::capabilities;
 use super::package;
@@ -159,6 +160,7 @@ pub struct HostApiImpl {
     manager: std::sync::Weak<PluginManager>,
     puppetdb: Option<Arc<PuppetDbClient>>,
     handle: Handle,
+    maintenance: Maintenance,
 }
 
 impl HostApiImpl {
@@ -177,7 +179,18 @@ impl HostApiImpl {
             manager: Arc::downgrade(manager),
             puppetdb,
             handle: Handle::current(),
+            maintenance: Maintenance::new(
+                manager.pool().clone(),
+                crate::config::PluginMaintenanceConfig::default(),
+                None,
+            ),
         }
+    }
+
+    /// Replaces the maintenance settings (floors, kill switch, areas).
+    pub fn with_maintenance(mut self, maintenance: Maintenance) -> Self {
+        self.maintenance = maintenance;
+        self
     }
 
     async fn caps(&self, plugin: &str) -> Vec<Capability> {
@@ -514,6 +527,28 @@ impl HostApiImpl {
                 // guest has no other source (no WASI).
                 self.require(plugin, "crypto:random").await?;
                 crypto_random(&req)
+            }
+            "maintenance.purge" => {
+                // Order: kill switch and handler kind, then the target (an
+                // unknown one is `invalid`, never `unknown_op`), then the gate.
+                let m = &self.maintenance;
+                m.gate(ctx)?;
+                let target = m.purge_target(&req)?;
+                self.require(plugin, &format!("maintenance:purge:{target}"))
+                    .await?;
+                m.purge(ctx, &req).await
+            }
+            "maintenance.files.list" | "maintenance.files.delete" => {
+                let m = &self.maintenance;
+                m.gate(ctx)?;
+                let area = m.file_area(&req)?;
+                self.require(plugin, &format!("maintenance:files:{area}"))
+                    .await?;
+                if op == "maintenance.files.list" {
+                    m.files_list(&req).await
+                } else {
+                    m.files_delete(ctx, &req).await
+                }
             }
             "email.send" | "notify.send" | "secrets.resolve" => Err(HostError {
                 code: "unavailable".into(),
@@ -1013,6 +1048,115 @@ mod tests {
             .unwrap();
         e.manager.enable("noegress").await.unwrap();
         assert_eq!(run(&e, "noegress").await["error"]["code"], "forbidden");
+    }
+
+    async fn run_as(e: &Env, id: &str, kind: HandlerKind) -> Value {
+        let call = e
+            .manager
+            .hooks()
+            .get(id)
+            .unwrap()
+            .call(kind, "on_event", json!({}));
+        e.manager.invoke(call).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn maintenance_calls_need_a_job_the_capability_and_the_policy() {
+        let req =
+            r#"{"target":"audit_log","before":"2020-01-01T00:00:00Z","limit":10,"dry_run":true}"#;
+        let e = env(Default::default()).await;
+        let cap = "  - maintenance:purge:audit_log: { optional: true }\n  - kv:rw\n";
+        for (id, op, body) in [
+            ("mt", "maintenance.purge", req),
+            (
+                "mt-bad",
+                "maintenance.purge",
+                r#"{"target":"users","before":"2020-01-01T00:00:00Z","limit":1}"#,
+            ),
+            (
+                "mt-floor",
+                "maintenance.purge",
+                r#"{"target":"audit_log","before":"2999-01-01T00:00:00Z","limit":1}"#,
+            ),
+            ("mt-area", "maintenance.files.list", r#"{"area":"nowhere"}"#),
+        ] {
+            e.manager
+                .install(&package(id, cap, op, body, false), "admin", None)
+                .await
+                .unwrap();
+            e.manager
+                .approve_capabilities(
+                    id,
+                    &approve(&["kv:rw", "maintenance:purge:audit_log"]),
+                    "admin",
+                )
+                .await
+                .unwrap();
+            e.manager.enable(id).await.unwrap();
+        }
+        // Not from an event handler, even with the capability approved.
+        assert_eq!(
+            run_as(&e, "mt", HandlerKind::Event).await["error"]["code"],
+            "forbidden"
+        );
+        // From a job: allowed, a dry run deletes nothing.
+        let ok = run_as(&e, "mt", HandlerKind::Job).await;
+        assert_eq!(ok["ok"]["deleted"], 0, "{ok}");
+        // Bad target, inside the floor, unknown area: invalid, never unknown_op.
+        assert_eq!(
+            run_as(&e, "mt-bad", HandlerKind::Job).await["error"]["code"],
+            "invalid"
+        );
+        assert_eq!(
+            run_as(&e, "mt-floor", HandlerKind::Job).await["error"]["code"],
+            "invalid"
+        );
+        assert_eq!(
+            run_as(&e, "mt-area", HandlerKind::Job).await["error"]["code"],
+            "invalid"
+        );
+
+        // Declared as optional and not approved: forbidden.
+        let p = package("mt-none", cap, "maintenance.purge", req, false);
+        e.manager.install(&p, "admin", None).await.unwrap();
+        e.manager
+            .approve_capabilities("mt-none", &approve(&["kv:rw"]), "admin")
+            .await
+            .unwrap();
+        e.manager.enable("mt-none").await.unwrap();
+        assert_eq!(
+            run_as(&e, "mt-none", HandlerKind::Job).await["error"]["code"],
+            "forbidden"
+        );
+
+        // Denied host-wide by the policy.
+        let denied = PluginPolicyConfig {
+            denied_capabilities: vec!["maintenance:*".into()],
+        };
+        let e = env(denied).await;
+        e.manager
+            .install(
+                &package("mt", cap, "maintenance.purge", req, false),
+                "admin",
+                None,
+            )
+            .await
+            .unwrap();
+        // The ceiling stops the approval itself, so the call can never run.
+        let err = e
+            .manager
+            .approve_capabilities(
+                "mt",
+                &approve(&["kv:rw", "maintenance:purge:audit_log"]),
+                "admin",
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            err.to_string().contains("denied by plugins.policy"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

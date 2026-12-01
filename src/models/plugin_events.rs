@@ -66,8 +66,14 @@ fn default_priority() -> i32 {
 #[serde(deny_unknown_fields)]
 pub struct JobDecl {
     pub id: String,
-    /// Standard five-field cron expression, evaluated in UTC.
+    /// Standard five-field cron expression, evaluated in UTC. With
+    /// `cron_setting` it is the fallback; without it, it is required.
+    #[serde(default)]
     pub cron: String,
+    /// Dotted key of a plugin setting that holds the cron expression the
+    /// administrator chose. A missing or invalid value falls back to `cron`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cron_setting: Option<String>,
     pub handler: String,
 }
 

@@ -344,6 +344,15 @@ Status: Phases 1-9 are complete and deployed (M1-M11); Phase 10 (application inv
 
 - [ ] T107 Release stable 1.0.0
 
+## [M34] Plugin Maintenance Host API
+> outcome: The system-tidy plugin can purge old audit entries, report results, Puppet report files and rotated logs through audited, floor-protected host operations.
+> phase: P4
+> spec: S21
+
+- [x] T130 Add the maintenance capabilities, purge and file operations with floors, kill switch and host audit (S21)
+- [x] T131 Add the Puppet report helper, systemd socket units and sub-package (S21)
+- [x] T132 Apply logging.max_log_files and add settings-driven job schedules (S21)
+
 ## Backlog
 - [ ] T108 Add WebSocket real-time updates
 - [ ] T109 Add GraphQL API support

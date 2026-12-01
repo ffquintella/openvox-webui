@@ -1,0 +1,13 @@
+[Unit]
+Description=Socket of the OpenVox WebUI Puppet report clean-up helper
+
+[Socket]
+ListenStream=/run/openvox-webui-prune.sock
+SocketUser=root
+SocketGroup=openvox-webui
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target

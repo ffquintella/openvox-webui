@@ -8,10 +8,11 @@ use sqlx::SqlitePool;
 use tracing::warn;
 
 use super::host::{HostApiImpl, PackageModuleSource};
+use super::maintenance::{LogArea, Maintenance};
 use super::storage::{PluginStorage, StorageLimits};
 use super::wasm::{WasmConfig, WasmInvoker};
 use super::PluginManager;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, LogTarget};
 use crate::services::puppetdb::PuppetDbClient;
 
 /// Creates the manager from `plugins.*`, attaches the WASM runtime and
@@ -53,12 +54,25 @@ pub async fn build_plugin_manager(
             ..Default::default()
         },
     ));
-    let host = Arc::new(HostApiImpl::new(
-        &plugin_manager,
-        config.plugins.policy.clone(),
-        storage.clone(),
-        puppetdb,
-    ));
+    let maintenance = Maintenance::new(
+        db.clone(),
+        config.plugins.maintenance.clone(),
+        Some(LogArea {
+            dir: config.logging.log_dir.clone(),
+            prefix: config.logging.log_prefix.clone(),
+            console_only: config.logging.target == LogTarget::Console,
+        }),
+    );
+    maintenance.log_puppet_area_status().await;
+    let host = Arc::new(
+        HostApiImpl::new(
+            &plugin_manager,
+            config.plugins.policy.clone(),
+            storage.clone(),
+            puppetdb,
+        )
+        .with_maintenance(maintenance),
+    );
     let source = Arc::new(PackageModuleSource {
         data_dir: config.plugins.data_dir.clone(),
         max_package_bytes: config.plugins.max_package_mb.max(1) * 1024 * 1024,

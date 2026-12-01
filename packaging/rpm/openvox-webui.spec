@@ -49,6 +49,18 @@ OpenVox infrastructure. Features include:
  * Comprehensive audit logging
  * Light and dark theme support
 
+%package puppet-reports-helper
+Summary:        Puppet report clean-up helper for OpenVox WebUI
+Requires:       %{name} = %{version}-%{release}
+Requires:       python3
+Requires(post): systemd
+Requires(preun): systemd
+
+%description puppet-reports-helper
+Runs as the puppet user behind a systemd socket and deletes old Puppet server
+report files for the system-tidy plugin. Install it only on the host that runs
+the Puppet server.
+
 %prep
 %setup -q
 
@@ -101,6 +113,16 @@ install -m 644 packaging/scripts/classification-instructions.txt %{buildroot}%{_
 install -d %{buildroot}%{_datadir}/openvox-webui/puppet
 cp -r puppet/* %{buildroot}%{_datadir}/openvox-webui/puppet/
 
+# Puppet report clean-up helper (sub-package)
+install -D -m 755 contrib/prune-puppet-reports \
+    %{buildroot}%{_libexecdir}/openvox-webui/prune-puppet-reports
+install -D -m 644 contrib/prune-puppet-reports.conf.example \
+    %{buildroot}%{_sysconfdir}/openvox-webui/prune-puppet-reports.conf
+install -D -m 644 contrib/systemd/openvox-webui-prune-puppet-reports.socket \
+    %{buildroot}%{_unitdir}/openvox-webui-prune-puppet-reports.socket
+install -D -m 644 contrib/systemd/openvox-webui-prune-puppet-reports@.service \
+    %{buildroot}%{_unitdir}/openvox-webui-prune-puppet-reports@.service
+
 %pre
 # Create openvox-webui group if it doesn't exist
 getent group openvox-webui >/dev/null || groupadd -r openvox-webui
@@ -109,6 +131,7 @@ getent group openvox-webui >/dev/null || groupadd -r openvox-webui
 getent passwd openvox-webui >/dev/null || \
     useradd -r -g openvox-webui -d %{_localstatedir}/lib/openvox-webui \
     -s /sbin/nologin -c "OpenVox WebUI service account" openvox-webui
+
 
 %post
 %systemd_post openvox-webui.service
@@ -265,6 +288,12 @@ fi
 %dir %attr(750,openvox-webui,openvox-webui) %{_localstatedir}/log/openvox
 %attr(750,openvox-webui,openvox-webui) %{_localstatedir}/log/openvox/webui
 %{_unitdir}/openvox-webui.service
+
+%files puppet-reports-helper
+%attr(755,root,root) %{_libexecdir}/openvox-webui/prune-puppet-reports
+%config(noreplace) %attr(644,root,root) %{_sysconfdir}/openvox-webui/prune-puppet-reports.conf
+%{_unitdir}/openvox-webui-prune-puppet-reports.socket
+%{_unitdir}/openvox-webui-prune-puppet-reports@.service
 
 %changelog
 * Wed Dec 18 2024 OpenVox Team <team@openvox.io> - 0.9.0-1

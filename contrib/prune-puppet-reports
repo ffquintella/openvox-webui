@@ -1,0 +1,429 @@
+#!/usr/bin/python3 -I
+"""Deletes old Puppet server report files for OpenVox WebUI.
+
+Runs as the puppet user behind a systemd socket (see contrib/systemd/).
+It reads one JSON request on standard input and writes one JSON answer on
+standard output. The WebUI never names a root or an absolute path: the root
+comes from /etc/openvox-webui/prune-puppet-reports.conf, owned by root.
+"""
+
+import errno
+import json
+import os
+import re
+import stat
+import sys
+from datetime import datetime, timedelta, timezone
+
+CONF = "/etc/openvox-webui/prune-puppet-reports.conf"
+VERSION = 1
+MAX_REQUEST = 1024 * 1024
+MAX_CONF = 4096
+MAX_ITEMS = 100
+MAX_LIST = 1000
+MIN_FLOOR_DAYS = 7
+MIN_DIR_AGE_HOURS = 24
+
+CERTNAME = re.compile(r"^[A-Za-z0-9_@][A-Za-z0-9._@-]{0,254}$")
+STAMP = re.compile(r"^(\d{12}|\d{14})\.json$")
+RFC3339 = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$"
+)
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+class Refusal(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+def parse_conf(path):
+    """Returns (root, floor_days, min_dir_age_hours); raises Refusal."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_CONF + 1)
+    except OSError:
+        raise Refusal("not_configured")
+    if len(raw) > MAX_CONF:
+        raise Refusal("not_configured")
+    values = {}
+    for line in raw.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip()
+    root = values.get("root")
+    if not root:
+        raise Refusal("not_configured")
+    try:
+        floor_days = int(values.get("floor_days", MIN_FLOOR_DAYS))
+        min_dir_age = int(values.get("min_dir_age_hours", MIN_DIR_AGE_HOURS))
+    except ValueError:
+        raise Refusal("not_configured")
+    if floor_days < MIN_FLOOR_DAYS or min_dir_age < MIN_DIR_AGE_HOURS:
+        raise Refusal("not_configured")
+    check_root(root)
+    return root, floor_days, min_dir_age
+
+
+def check_root(root):
+    if not root.startswith("/") or os.path.normpath(root) != root:
+        raise Refusal("not_configured")
+    if len([p for p in root.split("/") if p]) < 2:
+        raise Refusal("not_configured")
+    try:
+        if os.path.realpath(root) != root:
+            raise Refusal("not_configured")
+        st = os.lstat(root)
+    except OSError:
+        raise Refusal("not_configured")
+    if not stat.S_ISDIR(st.st_mode) or st.st_mode & stat.S_IWOTH:
+        raise Refusal("not_configured")
+
+
+def escapes(p):
+    return (
+        not p
+        or p.startswith("/")
+        or "\\" in p
+        or any(ord(c) < 32 or ord(c) == 127 for c in p)
+        or any(s in ("", ".", "..") for s in p.split("/"))
+    )
+
+
+def certname_ok(s):
+    return bool(CERTNAME.match(s)) and not s.startswith(("-", "."))
+
+
+def report_shape(p):
+    """None when p is <certname>/<stamp>.json, else the skip reason."""
+    if escapes(p):
+        return "outside_root"
+    parts = p.split("/")
+    if len(parts) == 2 and certname_ok(parts[0]) and STAMP.match(parts[1]):
+        return None
+    return "pattern_mismatch"
+
+
+def dir_shape(p):
+    if escapes(p):
+        return "outside_root"
+    if "/" in p or not certname_ok(p):
+        return "pattern_mismatch"
+    return None
+
+
+def stamp_time(name):
+    """UTC time in a report file name, or None when the digits are no date."""
+    digits = name[: -len(".json")]
+    try:
+        fmt = "%Y%m%d%H%M" if len(digits) == 12 else "%Y%m%d%H%M%S"
+        return datetime.strptime(digits, fmt).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def parse_rfc3339(s):
+    m = RFC3339.match(s) if isinstance(s, str) else None
+    if not m:
+        raise Refusal("invalid")
+    y, mo, d, h, mi, se = (int(m.group(i)) for i in range(1, 7))
+    try:
+        t = datetime(y, mo, d, h, mi, se, tzinfo=timezone.utc)
+    except ValueError:
+        raise Refusal("invalid")
+    tz = m.group(8)
+    if tz != "Z":
+        off = timedelta(hours=int(tz[1:3]), minutes=int(tz[4:6]))
+        t = t - off if tz[0] == "+" else t + off
+    return t
+
+
+def reason_of(e):
+    if e.errno in (errno.ENOENT,):
+        return "not_found"
+    if e.errno in (errno.EACCES, errno.EPERM):
+        return "permission_denied"
+    return "io_error"
+
+
+class Helper(object):
+    def __init__(self, conf=CONF, now=None):
+        self.conf = conf
+        self.now = now
+
+    def utcnow(self):
+        return self.now or datetime.now(timezone.utc)
+
+    def start_of_today(self):
+        n = self.utcnow()
+        return n.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def handle(self, request):
+        if not isinstance(request, dict):
+            raise Refusal("invalid")
+        command = request.get("command")
+        root, floor_days, min_dir_age = parse_conf(self.conf)
+        if command == "check":
+            return {
+                "ok": True,
+                "version": VERSION,
+                "root": root,
+                "floor_days": floor_days,
+                "min_dir_age_hours": min_dir_age,
+            }
+        if command == "list":
+            return self.list(root, request)
+        if command == "delete":
+            return self.delete(root, floor_days, min_dir_age, request)
+        raise Refusal("invalid")
+
+    # -- list ------------------------------------------------------------
+
+    def open_root(self, root):
+        try:
+            return os.open(root, DIR_FLAGS)
+        except OSError:
+            raise Refusal("io_error")
+
+    @staticmethod
+    def entry(path, st, children=None):
+        e = {
+            "path": path,
+            "kind": kind_of(st.st_mode),
+            "size": st.st_size,
+            "modified_at": datetime.fromtimestamp(st.st_mtime, timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
+        }
+        if children is not None:
+            e["children"] = children
+        return e
+
+    def walk(self, rootfd, cursor):
+        """Entries ordered by (node, entry name); a node comes before its files."""
+        c_node, _, c_name = (cursor or "").partition("/")
+        for node in sorted(os.listdir(rootfd)):
+            if cursor and node < c_node:
+                continue
+            try:
+                st = os.stat(node, dir_fd=rootfd, follow_symlinks=False)
+            except OSError:
+                continue
+            names = None
+            if stat.S_ISDIR(st.st_mode):
+                try:
+                    nfd = os.open(node, DIR_FLAGS, dir_fd=rootfd)
+                except OSError:
+                    nfd = None
+                if nfd is not None:
+                    try:
+                        names = sorted(os.listdir(nfd))
+                    finally:
+                        os.close(nfd)
+            if not (cursor and node == c_node):
+                yield self.entry(node, st, len(names) if names is not None else None)
+            for name in names or []:
+                if cursor and node == c_node and c_name and name <= c_name:
+                    continue
+                try:
+                    nfd = os.open(node, DIR_FLAGS, dir_fd=rootfd)
+                except OSError:
+                    break
+                try:
+                    cst = os.stat(name, dir_fd=nfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                finally:
+                    os.close(nfd)
+                yield self.entry(node + "/" + name, cst)
+
+    def list(self, root, request):
+        cursor = request.get("cursor")
+        limit = request.get("limit")
+        if cursor is not None and (
+            not isinstance(cursor, str) or len(cursor) > 1024 or "\0" in cursor
+        ):
+            raise Refusal("invalid")
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_LIST:
+            raise Refusal("invalid")
+        rootfd = self.open_root(root)
+        try:
+            out = []
+            more = False
+            for e in self.walk(rootfd, cursor):
+                if len(out) == limit:
+                    more = True
+                    break
+                out.append(e)
+        finally:
+            os.close(rootfd)
+        return {
+            "ok": True,
+            "entries": out,
+            "next_cursor": out[-1]["path"] if more and out else None,
+        }
+
+    # -- delete ----------------------------------------------------------
+
+    def delete(self, root, floor_days, min_dir_age, request):
+        paths, dirs = request.get("paths", []), request.get("dirs", [])
+        dry = request.get("dry_run", False)
+        for lst in (paths, dirs):
+            if not isinstance(lst, list) or any(not isinstance(x, str) for x in lst):
+                raise Refusal("invalid")
+        if not isinstance(dry, bool) or len(paths) + len(dirs) > MAX_ITEMS:
+            raise Refusal("invalid")
+        before = parse_rfc3339(request.get("before"))
+        if before > self.start_of_today() - timedelta(days=floor_days):
+            raise Refusal("invalid")
+        today = self.start_of_today()
+        dir_cutoff = self.utcnow() - timedelta(hours=min_dir_age)
+        rootfd = self.open_root(root)
+        deleted, removed, skipped, touched = [], [], [], set()
+        seen = set()
+
+        def skip(path, reason):
+            skipped.append({"path": path, "reason": reason})
+
+        try:
+            for p in paths:
+                if ("f", p) in seen:
+                    skip(p, "duplicate")
+                    continue
+                seen.add(("f", p))
+                reason = report_shape(p)
+                if reason:
+                    skip(p, reason)
+                    continue
+                node, name = p.split("/")
+                try:
+                    nfd = os.open(node, DIR_FLAGS, dir_fd=rootfd)
+                except OSError as e:
+                    skip(p, "not_found" if e.errno == errno.ENOENT else "outside_root")
+                    continue
+                try:
+                    try:
+                        st = os.stat(name, dir_fd=nfd, follow_symlinks=False)
+                    except OSError as e:
+                        skip(p, reason_of(e))
+                        continue
+                    if not stat.S_ISREG(st.st_mode):
+                        skip(p, "not_regular_file")
+                        continue
+                    mtime = datetime.fromtimestamp(st.st_mtime, timezone.utc)
+                    when = stamp_time(name) or mtime
+                    if not (when < before and mtime < today):
+                        skip(p, "too_recent")
+                        continue
+                    if not dry:
+                        try:
+                            os.unlink(name, dir_fd=nfd)
+                        except OSError as e:
+                            skip(p, reason_of(e))
+                            continue
+                    deleted.append(p)
+                    touched.add(node)
+                finally:
+                    os.close(nfd)
+            for d in dirs:
+                if ("d", d) in seen:
+                    skip(d, "duplicate")
+                    continue
+                seen.add(("d", d))
+                reason = dir_shape(d)
+                if reason:
+                    skip(d, reason)
+                    continue
+                try:
+                    st = os.stat(d, dir_fd=rootfd, follow_symlinks=False)
+                except OSError as e:
+                    skip(d, reason_of(e))
+                    continue
+                if not stat.S_ISDIR(st.st_mode):
+                    skip(d, "not_a_directory")
+                    continue
+                mtime = datetime.fromtimestamp(st.st_mtime, timezone.utc)
+                # A directory this call just emptied has a new mtime in a real
+                # run; a dry run answers the same.
+                if mtime >= dir_cutoff or d in touched:
+                    skip(d, "too_recent")
+                    continue
+                try:
+                    nfd = os.open(d, DIR_FLAGS, dir_fd=rootfd)
+                except OSError:
+                    skip(d, "not_a_directory")
+                    continue
+                try:
+                    empty = not os.listdir(nfd)
+                finally:
+                    os.close(nfd)
+                if not empty:
+                    skip(d, "not_empty")
+                    continue
+                if not dry:
+                    try:
+                        os.rmdir(d, dir_fd=rootfd)
+                    except OSError as e:
+                        skip(d, "not_empty" if e.errno in (errno.ENOTEMPTY, errno.EEXIST) else reason_of(e))
+                        continue
+                removed.append(d)
+        finally:
+            os.close(rootfd)
+        counts = {"deleted": len(deleted), "dirs_removed": len(removed), "skipped": len(skipped)}
+        sys.stderr.write(
+            "prune-puppet-reports: dry_run=%s deleted=%d dirs_removed=%d skipped=%d\n"
+            % (str(dry).lower(), counts["deleted"], counts["dirs_removed"], counts["skipped"])
+        )
+        return {
+            "ok": True,
+            "dry_run": dry,
+            "deleted": deleted,
+            "dirs_removed": removed,
+            "skipped": skipped,
+            "counts": counts,
+        }
+
+
+def kind_of(mode):
+    if stat.S_ISREG(mode):
+        return "file"
+    if stat.S_ISDIR(mode):
+        return "dir"
+    if stat.S_ISLNK(mode):
+        return "symlink"
+    return "other"
+
+
+def serve(stdin, stdout, helper):
+    """Returns the exit status."""
+    try:
+        raw = stdin.read(MAX_REQUEST + 1)
+        if len(raw) > MAX_REQUEST:
+            raise Refusal("invalid")
+        try:
+            request = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise Refusal("invalid")
+        answer = helper.handle(request)
+        status = 0
+    except Refusal as r:
+        answer, status = {"ok": False, "error": r.code}, 1
+    except Exception:
+        answer, status = {"ok": False, "error": "io_error"}, 1
+    stdout.write(json.dumps(answer).encode("utf-8"))
+    stdout.flush()
+    return status
+
+
+def main(argv):
+    if argv[1:] != ["serve"]:
+        sys.stderr.write("usage: prune-puppet-reports serve\n")
+        return 2
+    return serve(sys.stdin.buffer, sys.stdout.buffer, Helper())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

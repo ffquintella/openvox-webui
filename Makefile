@@ -1,7 +1,7 @@
 # OpenVox WebUI Makefile
 # Development convenience targets
 
-.PHONY: help build build-release run dev test test-unit test-bdd lint fmt check clean install-deps setup version bump-patch bump-minor bump-major package package-rpm package-deb package-clean-cache publish-puppet-module release release-dry-run
+.PHONY: test-contrib help build build-release run dev test test-unit test-bdd lint fmt check clean install-deps setup version bump-patch bump-minor bump-major package package-rpm package-deb package-clean-cache publish-puppet-module release release-dry-run
 
 # Default target
 help:
@@ -105,7 +105,10 @@ build-all: build-release build-frontend
 # Testing
 # =============================================================================
 
-test: test-unit test-bdd test-frontend
+test: test-unit test-bdd test-frontend test-contrib
+
+test-contrib:
+	python3 -I -m unittest discover -s contrib -p 'test_*.py'
 
 test-unit:
 	cargo test --lib

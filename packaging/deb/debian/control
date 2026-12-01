@@ -41,3 +41,13 @@ Description: Web UI for OpenVox infrastructure management
   * Comprehensive audit logging
   * Light and dark theme support
   * TLS 1.3 support with configurable security settings
+
+Package: openvox-webui-puppet-reports-helper
+Architecture: all
+Depends: ${misc:Depends},
+         openvox-webui (>= ${source:Version}),
+         python3
+Description: Puppet report clean-up helper for OpenVox WebUI
+ Runs as the puppet user behind a systemd socket and deletes old Puppet
+ server report files for the system-tidy plugin. Install it only on the
+ host that runs the Puppet server.

@@ -1,0 +1,14 @@
+# Configuration of /usr/libexec/openvox-webui/prune-puppet-reports
+# (root:root 0644). Set the same root in the WebUI configuration:
+#   plugins.maintenance.puppet_reports.root
+
+# Report directory of the Puppet server (required, absolute, no symbolic
+# links, at least two levels deep, not world-writable):
+#   puppet config print reportdir --section server
+# root = /opt/puppetlabs/server/data/puppetserver/reports
+
+# Smallest retention the helper accepts, in days (at least 7)
+floor_days = 7
+
+# Empty node directories younger than this are kept, in hours (at least 24)
+min_dir_age_hours = 24

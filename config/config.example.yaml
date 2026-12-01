@@ -302,3 +302,15 @@ rbac:
 #     allow_arbitrary_commands: false
 #     retention_days: 90
 
+
+# Plugin maintenance operations (the system-tidy plugin). All values shown are
+# the defaults except puppet_reports.root, which has none.
+# plugins:
+#   maintenance:
+#     enabled: true                # false refuses every maintenance call
+#     max_rows_per_call: 5000      # 1 to 10000
+#     min_retention_days:          # can only raise the built-in floors
+#       audit_log: 30              # floors: audit_log 30, the others 7
+#     audit_keep_actions: []       # never purged, e.g. ["plugin.trust.*", "secret.*"]
+#     puppet_reports:
+#       root: /opt/puppetlabs/server/data/puppetserver/reports   # same as the helper's root

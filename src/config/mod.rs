@@ -122,6 +122,58 @@ pub struct PluginsConfig {
     /// Off by default: `module` contributions are then never served.
     #[serde(default)]
     pub allow_trusted_modules: bool,
+    /// Maintenance operations (purges and file clean-up) a plugin may run
+    /// from a scheduled job once an administrator approves the capability
+    #[serde(default)]
+    pub maintenance: PluginMaintenanceConfig,
+}
+
+/// Host side of the `maintenance:*` capabilities (system-tidy contract).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PluginMaintenanceConfig {
+    /// Kill switch: `false` answers `forbidden` for every maintenance call
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Per target, the smallest retention a plugin may ask for (days). A
+    /// configured value below the built-in floor is raised to it.
+    #[serde(default)]
+    pub min_retention_days: std::collections::BTreeMap<String, u32>,
+    /// Most rows one call may delete (1 to 10 000)
+    #[serde(default = "default_maintenance_max_rows")]
+    pub max_rows_per_call: u32,
+    /// Audit actions a purge never deletes (exact, or a trailing `*`)
+    #[serde(default)]
+    pub audit_keep_actions: Vec<String>,
+    /// Puppet server report files, cleaned by a helper that runs as `puppet`
+    #[serde(default)]
+    pub puppet_reports: PluginMaintenancePuppetReports,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct PluginMaintenancePuppetReports {
+    /// Report directory the helper is configured with. While unset the area
+    /// answers `not_configured`. No default: the host never guesses it.
+    #[serde(default)]
+    pub root: Option<PathBuf>,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_maintenance_max_rows() -> u32 {
+    5000
+}
+
+impl Default for PluginMaintenanceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_retention_days: Default::default(),
+            max_rows_per_call: default_maintenance_max_rows(),
+            audit_keep_actions: Vec::new(),
+            puppet_reports: Default::default(),
+        }
+    }
 }
 
 /// Plugin reports (M25): limits of report jobs, exports and datasets, the
@@ -588,6 +640,7 @@ impl Default for PluginsConfig {
             classification: PluginClassificationConfig::default(),
             blocked_hashes: Vec::new(),
             allow_trusted_modules: false,
+            maintenance: PluginMaintenanceConfig::default(),
         }
     }
 }

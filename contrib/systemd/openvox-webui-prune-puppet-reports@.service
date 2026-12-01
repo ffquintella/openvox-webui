@@ -1,0 +1,29 @@
+[Unit]
+Description=OpenVox WebUI Puppet report clean-up helper (connection %i)
+
+[Service]
+User=puppet
+Group=puppet
+ExecStart=/usr/libexec/openvox-webui/prune-puppet-reports serve
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=60
+
+# The report directory is the only place the helper may write. Adjust it with
+# `systemctl edit openvox-webui-prune-puppet-reports@.service` when the Puppet
+# server keeps its reports elsewhere (puppet config print reportdir --section server).
+ReadWritePaths=/opt/puppetlabs/server/data/puppetserver/reports
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+MemoryDenyWriteExecute=yes
+MemoryMax=256M
+TasksMax=4

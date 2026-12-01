@@ -916,6 +916,9 @@ async fn put_config(
         .replace_config(&id, &values, &user.username)
         .await
         .map_err(PluginError::Internal)?;
+    if let Err(e) = state.plugin_runtime.jobs.refresh_schedules(&id).await {
+        tracing::warn!("job schedules of {} could not be refreshed: {}", id, e);
+    }
     state
         .plugin_manager
         .audit(

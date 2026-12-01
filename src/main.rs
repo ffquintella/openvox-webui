@@ -643,7 +643,20 @@ fn create_file_writer(
     }
 
     let file_appender = if log_config.daily_rotation {
-        tracing_appender::rolling::daily(&log_config.log_dir, &log_config.log_prefix)
+        let mut builder = tracing_appender::rolling::RollingFileAppender::builder()
+            .rotation(tracing_appender::rolling::Rotation::DAILY)
+            .filename_prefix(&log_config.log_prefix);
+        // `max_log_files: 0` keeps every file
+        if log_config.max_log_files > 0 {
+            builder = builder.max_log_files(log_config.max_log_files);
+        }
+        match builder.build(&log_config.log_dir) {
+            Ok(appender) => appender,
+            Err(e) => {
+                eprintln!("Warning: falling back to unpruned daily logs: {}", e);
+                tracing_appender::rolling::daily(&log_config.log_dir, &log_config.log_prefix)
+            }
+        }
     } else {
         tracing_appender::rolling::never(&log_config.log_dir, &log_config.log_prefix)
     };
