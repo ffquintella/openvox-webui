@@ -11,6 +11,8 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-01
+
 ### Added
 - Plugin maintenance operations for the `system-tidy` plugin: host operations `maintenance.purge`, `maintenance.files.list` and `maintenance.files.delete` behind the new capabilities `maintenance:purge:audit_log`, `maintenance:purge:report_executions`, `maintenance:files:puppet_reports` and `maintenance:files:log_files`. They run only from scheduled jobs, enforce retention floors (30 days for the audit log, 7 for the rest) and never touch the current UTC day, can be switched off with `plugins.maintenance.enabled`, and write their own `maintenance.purged` / `maintenance.files_deleted` audit entry. Settings: `plugins.maintenance.{enabled, min_retention_days, max_rows_per_call, audit_keep_actions, puppet_reports.root}`.
 - Optional helper `contrib/prune-puppet-reports` with systemd socket units that deletes Puppet server report files as the `puppet` user; packaged as `openvox-webui-puppet-reports-helper`. `make test-contrib` runs its tests.
