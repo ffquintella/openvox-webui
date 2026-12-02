@@ -527,9 +527,10 @@ DOCKERFILE_EOF
 
             # Copy source excluding target/ and node_modules/ to save space
             # But keep the structure so cargo can use the cached target/
-            rm -rf src frontend/src packaging config migrations tests puppet scripts vendor Cargo.toml Cargo.lock 2>/dev/null || true
+            rm -rf sdk src frontend/src packaging config migrations tests puppet scripts vendor Cargo.toml Cargo.lock 2>/dev/null || true
             cp -r /source/src /source/Cargo.toml /source/Cargo.lock /source/packaging /source/config /source/migrations /source/tests /source/puppet /source/scripts /source/vendor .
             cp -r /source/frontend .
+            cp -r /source/sdk .
             rm -rf frontend/node_modules frontend/dist 2>/dev/null || true
 
             # Build frontend
@@ -662,9 +663,10 @@ DOCKERFILE_EOF
 
             # Copy source excluding target/ and node_modules/ to save space
             # But keep the structure so cargo can use the cached target/
-            rm -rf src frontend/src packaging config migrations tests puppet scripts vendor Cargo.toml Cargo.lock debian 2>/dev/null || true
+            rm -rf sdk src frontend/src packaging config migrations tests puppet scripts vendor Cargo.toml Cargo.lock debian 2>/dev/null || true
             cp -r /source/src /source/Cargo.toml /source/Cargo.lock /source/packaging /source/config /source/migrations /source/tests /source/puppet /source/scripts /source/vendor .
             cp -r /source/frontend .
+            cp -r /source/sdk .
             rm -rf frontend/node_modules frontend/dist 2>/dev/null || true
 
             # Build frontend
