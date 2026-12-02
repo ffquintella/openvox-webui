@@ -11,6 +11,8 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-02
+
 ### Fixed
 - RPM and DEB package builds failed at the frontend `tsc` step because the Docker build copied only `frontend/` and not `sdk/`, which `plugin-bridge.test.ts` imports. Both builds now copy `sdk/` too.
 
