@@ -11,6 +11,11 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-02
+
+### Fixed
+- RPM and DEB package builds failed at install time (`install: cannot stat 'contrib/prune-puppet-reports'`) because `contrib/` was not copied into the build container or the staged source tree. Both builds now include it.
+
 ## [1.1.1] - 2026-12-02
 
 ### Fixed
