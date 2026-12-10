@@ -11,6 +11,15 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-10
+
+### Security
+- Cleared every RustSec advisory reported by `cargo audit` (51 vulnerabilities down to 0). `cargo update` moved the patch-level dependencies to fixed releases: `wasmtime` 51.0.1 (plugin sandbox), `lettre`, `openssl`, `quinn-proto`, `rustls-webpki`, `webpki-roots`, `serde_json`, `h2`, `url` and `libz-sys`.
+- Major upgrades that remove the remaining advisories: `jsonwebtoken` 12 (and with it `rsa` 0.10, `ed25519-dalek` 3), `ssh-key` 0.7 (`curve25519-dalek` 5.1), `printpdf` 0.13 (`lopdf` 0.47, which also drops the unmaintained `ttf-parser`) and the `p256` test dependency 0.14 (`crypto-bigint` 0.7).
+
+### Changed
+- JWT signing and validation now handle the `jsonwebtoken` 12 key API, which rejects an empty secret; an empty secret fails validation with an invalid-token error instead of being accepted.
+
 ## [1.1.2] - 2026-12-02
 
 ### Fixed

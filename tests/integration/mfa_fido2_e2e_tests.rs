@@ -166,7 +166,7 @@ impl SoftKey {
     }
 
     fn cose(&self) -> Vec<u8> {
-        let p = self.key.verifying_key().to_encoded_point(false);
+        let p = self.key.verifying_key().to_sec1_point(false);
         cbor_map(vec![
             (cbor_int(1), cbor_int(2)),
             (cbor_int(3), cbor_int(-7)),

@@ -476,7 +476,7 @@ mod tests {
         let key = if alg == Algorithm::RS256 {
             jsonwebtoken::EncodingKey::from_rsa_pem(KEY_PEM.as_bytes()).unwrap()
         } else {
-            jsonwebtoken::EncodingKey::from_secret(b"shared-secret")
+            jsonwebtoken::EncodingKey::from_secret(b"shared-secret").unwrap()
         };
         jsonwebtoken::encode(&h, &claims, &key).unwrap()
     }

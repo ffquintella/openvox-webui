@@ -444,7 +444,7 @@ pub fn generate_test_token(
     encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(config.auth.jwt_secret.as_bytes()),
+        &EncodingKey::from_secret(config.auth.jwt_secret.as_bytes()).expect("jwt secret"),
     )
     .expect("Failed to generate test token")
 }
@@ -489,7 +489,7 @@ pub async fn generate_test_token_with_session(
     encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(app.state.config.auth.jwt_secret.as_bytes()),
+        &EncodingKey::from_secret(app.state.config.auth.jwt_secret.as_bytes()).expect("jwt secret"),
     )
     .expect("Failed to generate test token")
 }

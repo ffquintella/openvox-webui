@@ -316,7 +316,7 @@ pub fn create_access_token_expiring_at(
     encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
+        &EncodingKey::from_secret(secret.as_bytes())?,
     )
 }
 
@@ -350,7 +350,7 @@ pub fn create_refresh_token(
     encode(
         &Header::default(),
         &claims,
-        &EncodingKey::from_secret(secret.as_bytes()),
+        &EncodingKey::from_secret(secret.as_bytes())?,
     )
 }
 
@@ -362,12 +362,12 @@ pub fn validate_token(token: &str, secret: &str) -> Result<TokenData<Claims>, Au
         ..Validation::default()
     };
 
-    decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(secret.as_bytes()),
-        &validation,
-    )
-    .map_err(|e| match e.kind() {
+    let key = DecodingKey::from_secret(secret.as_bytes()).map_err(|e| {
+        tracing::error!("invalid JWT signing secret: {e}");
+        AuthError::InvalidToken
+    })?;
+
+    decode::<Claims>(token, &key, &validation).map_err(|e| match e.kind() {
         jsonwebtoken::errors::ErrorKind::ExpiredSignature => AuthError::TokenExpired,
         jsonwebtoken::errors::ErrorKind::InvalidToken => AuthError::InvalidToken,
         _ => AuthError::InvalidToken,
