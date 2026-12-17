@@ -202,6 +202,55 @@ pub struct PaginatedResponse<T> {
     pub total: Option<u64>,
 }
 
+/// Dashboard stat-card categories that can be drilled into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeCategory {
+    /// Reported within the warning window with `changed`/`unchanged`.
+    Healthy,
+    /// Latest report status is `failed`.
+    Failed,
+    /// Stale report (over the warning threshold) or a recent failed run.
+    Warning,
+    /// Never reported, or recent report with a missing/unrecognised status.
+    Unreported,
+}
+
+impl NodeCategory {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "healthy" => Some(Self::Healthy),
+            "failed" => Some(Self::Failed),
+            "warning" => Some(Self::Warning),
+            "unreported" => Some(Self::Unreported),
+            _ => None,
+        }
+    }
+}
+
+/// Build the PuppetDB AST filter for a category. `t6` is the RFC 3339 cutoff
+/// for "reported recently".
+fn category_ast(category: NodeCategory, t6: &str) -> String {
+    let recent = format!(
+        "[\"and\",[\"null?\",\"report_timestamp\",false],[\">=\",\"report_timestamp\",\"{t6}\"]]"
+    );
+    let status = |v: &str| format!("[\"=\",\"latest_report_status\",\"{v}\"]");
+    let ok = format!("[\"or\",{},{}]", status("changed"), status("unchanged"));
+    match category {
+        NodeCategory::Failed => status("failed"),
+        NodeCategory::Healthy => format!("[\"and\",{recent},{ok}]"),
+        NodeCategory::Warning => format!(
+            "[\"or\",[\"<\",\"report_timestamp\",\"{t6}\"],[\"and\",{recent},{}]]",
+            status("failed")
+        ),
+        NodeCategory::Unreported => format!(
+            "[\"or\",[\"null?\",\"report_timestamp\",true],[\"and\",{recent},[\"or\",[\"null?\",\"latest_report_status\",true],[\"not\",[\"or\",{},{},{}]]]]]",
+            status("changed"),
+            status("unchanged"),
+            status("failed")
+        ),
+    }
+}
+
 /// Aggregate node counts for dashboards/analytics, computed by PuppetDB
 /// without transferring full node records.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -698,6 +747,41 @@ impl PuppetDbClient {
         counts.insert("critical".to_string(), critical_old + recent_failed);
         counts.insert("unknown".to_string(), no_report + recent_unknown);
         counts
+    }
+
+    /// List the nodes behind one of the dashboard stat cards, using the same
+    /// bucketing rules as [`Self::get_node_stats`] so list and card agree.
+    pub async fn query_nodes_by_category(
+        &self,
+        category: NodeCategory,
+        params: QueryParams,
+    ) -> Result<PaginatedResponse<Node>> {
+        let now = chrono::Utc::now();
+        let t6 = (now - chrono::Duration::hours(crate::models::HEALTH_WARNING_HOURS)).to_rfc3339();
+        let qb = QueryBuilder::new().raw(&category_ast(category, &t6));
+        self.query_nodes_paginated(&qb, params).await
+    }
+
+    /// Failed resource events of each node's latest report, grouped by
+    /// certname. Used to explain why a node is failing.
+    pub async fn get_latest_failure_events(
+        &self,
+        limit: u32,
+    ) -> Result<std::collections::HashMap<String, Vec<ResourceEvent>>> {
+        let qb = QueryBuilder::new()
+            .raw("[\"=\",\"latest_report?\",true]")
+            .equals("status", "failure");
+        let events = self
+            .query_events_with_params(&qb, QueryParams::new().limit(limit))
+            .await?;
+        let mut map: std::collections::HashMap<String, Vec<ResourceEvent>> =
+            std::collections::HashMap::new();
+        for e in events {
+            if let Some(c) = e.certname.clone() {
+                map.entry(c).or_default().push(e);
+            }
+        }
+        Ok(map)
     }
 
     /// Count the number of nodes matching a raw PQL filter expression.
@@ -1522,6 +1606,30 @@ pub struct ServerVersion {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn category_parse_and_ast() {
+        use super::{category_ast, NodeCategory};
+        assert_eq!(NodeCategory::parse("healthy"), Some(NodeCategory::Healthy));
+        assert_eq!(NodeCategory::parse("bogus"), None);
+        let t = "2026-01-01T00:00:00+00:00";
+        assert_eq!(
+            category_ast(NodeCategory::Failed, t),
+            "[\"=\",\"latest_report_status\",\"failed\"]"
+        );
+        for c in [
+            NodeCategory::Healthy,
+            NodeCategory::Warning,
+            NodeCategory::Unreported,
+        ] {
+            let ast = category_ast(c, t);
+            assert!(ast.contains(t));
+            assert!(
+                serde_json::from_str::<serde_json::Value>(&ast).is_ok(),
+                "{ast}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

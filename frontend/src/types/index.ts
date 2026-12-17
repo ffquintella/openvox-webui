@@ -41,6 +41,33 @@ export interface NodeStats {
   by_health: Record<string, number>;
 }
 
+// Dashboard stat-card drill-down (from GET /nodes/by-category)
+export type NodeCategory = 'healthy' | 'failed' | 'warning' | 'unreported';
+
+export interface NodeFailureDetail {
+  resource: string;
+  property?: string | null;
+  message?: string | null;
+  file?: string | null;
+  line?: number | null;
+}
+
+export interface CategorizedNode {
+  certname: string;
+  environment?: string | null;
+  latest_report_status?: string | null;
+  report_timestamp?: string | null;
+  health: 'healthy' | 'warning' | 'critical' | 'unknown';
+  reason: string;
+  failures: NodeFailureDetail[];
+}
+
+export interface NodesByCategoryResponse {
+  category: NodeCategory;
+  total: number;
+  nodes: CategorizedNode[];
+}
+
 // Node deletion response
 export interface DeleteNodeResponse {
   success: boolean;
@@ -3619,4 +3646,24 @@ export interface BoltJobsQuery {
   status?: BoltJobStatus;
   certname?: string;
   limit?: number;
+}
+
+// Node group version history
+export interface GroupFieldChange {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface GroupVersion {
+  id: string;
+  group_id: string;
+  version: number;
+  action: string;
+  changes: GroupFieldChange[];
+  user_id?: string | null;
+  username?: string | null;
+  restored_from?: number | null;
+  created_at: string;
+  snapshot?: NodeGroup;
 }

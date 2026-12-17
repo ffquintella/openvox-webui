@@ -22,6 +22,7 @@ import {
   CalendarClock,
   Clock,
   Play,
+  History,
 } from 'lucide-react';
 import clsx from 'clsx';
 import { api } from '../services/api';
@@ -31,6 +32,7 @@ import { usePluginFactSources } from '../hooks/usePlugins';
 import { namespaceSources, ruleDependsOnPlugin } from '../components/plugins/factHelpers';
 import ExpressionSection from '../components/groups/ExpressionSection';
 import BehaviorSection from '../components/groups/BehaviorSection';
+import GroupHistory from '../components/groups/GroupHistory';
 import MembershipSection from '../components/groups/MembershipSection';
 import { usePermissionsStore } from '../stores/permissionsStore';
 import ImpactPreviewPanel from '../components/groups/ImpactPreviewPanel';
@@ -111,7 +113,7 @@ export default function Groups() {
   const { data: pluginFactSources } = usePluginFactSources();
   const pluginNamespaces = useMemo(() => namespaceSources(pluginFactSources), [pluginFactSources]);
   const [activeTab, setActiveTab] = useState<
-    'rules' | 'pinned' | 'classes' | 'variables' | 'schedules'
+    'rules' | 'pinned' | 'classes' | 'variables' | 'schedules' | 'history'
   >('rules');
   const [showMatchedNodes, setShowMatchedNodes] = useState(false);
 
@@ -123,7 +125,8 @@ export default function Groups() {
   const [formIsEnvironmentGroup, setFormIsEnvironmentGroup] = useState(false);
   const [formMatchAllNodes, setFormMatchAllNodes] = useState(false);
   const [formMatchType, setFormMatchType] = useState<RuleMatchType>('all');
-  const canAdminPlugins = usePermissionsStore((s) => s.hasPermission)('plugins', 'admin');
+  const hasPerm = usePermissionsStore((s) => s.hasPermission);
+  const canAdminPlugins = hasPerm('plugins', 'admin');
   // Advanced classification (M26) form state
   const [formExpressionText, setFormExpressionText] = useState('');
   const [formPriority, setFormPriority] = useState(String(DEFAULT_PRIORITY));
@@ -1255,6 +1258,7 @@ export default function Groups() {
                     { id: 'classes', label: 'Classes', icon: Settings },
                     { id: 'variables', label: 'Variables', icon: Variable },
                     { id: 'schedules', label: 'Update Schedules', icon: CalendarClock },
+                    { id: 'history', label: 'History', icon: History },
                   ].map((tab) => (
                     <button
                       key={tab.id}
@@ -2076,6 +2080,20 @@ export default function Groups() {
                     )}
                   </div>
                 </div>
+              )}
+
+              {/* History Tab */}
+              {activeTab === 'history' && (
+                <GroupHistory
+                  groupId={selectedGroup.id}
+                  canRestore={hasPerm('groups', 'update')}
+                  isGenerated={!!selectedGroup.behavior?.generated}
+                  onRestored={(group) => {
+                    setSelectedGroup(group);
+                    queryClient.invalidateQueries({ queryKey: ['groups'] });
+                    queryClient.invalidateQueries({ queryKey: ['group-nodes', group.id] });
+                  }}
+                />
               )}
 
               {/* Variables Tab */}

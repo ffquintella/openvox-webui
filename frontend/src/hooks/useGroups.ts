@@ -121,3 +121,26 @@ export function useRemovePinnedNode() {
     },
   });
 }
+
+export function useGroupVersions(groupId: string | undefined) {
+  return useQuery({
+    queryKey: ['group-versions', groupId],
+    queryFn: () => api.getGroupVersions(groupId!),
+    enabled: !!groupId,
+  });
+}
+
+export function useRestoreGroupVersion() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ groupId, version }: { groupId: string; version: number }) =>
+      api.restoreGroupVersion(groupId, version),
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['groups'] });
+      queryClient.invalidateQueries({ queryKey: ['group', variables.groupId] });
+      queryClient.invalidateQueries({ queryKey: ['group-versions', variables.groupId] });
+      queryClient.invalidateQueries({ queryKey: ['group-nodes', variables.groupId] });
+    },
+  });
+}

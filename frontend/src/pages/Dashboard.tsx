@@ -40,7 +40,7 @@ import {
 import { api } from '../services/api';
 import { useVulnerabilityDashboard } from '../hooks/useCve';
 import PluginWidgets from '../components/plugins/PluginWidgets';
-import type { Node } from '../types';
+import type { Node, NodeCategory } from '../types';
 
 const COLORS = {
   changed: '#22c55e',
@@ -114,6 +114,13 @@ export default function Dashboard() {
     softwareType: string;
   } | null>(null);
   const [selectedPatchAgeBucket, setSelectedPatchAgeBucket] = useState<string | null>(null);
+  // Drill-down for the top stat cards (Healthy / Failed / Warning / Unreported)
+  const [selectedNodeCategory, setSelectedNodeCategory] = useState<NodeCategory | null>(null);
+  const { data: categoryData, isLoading: categoryLoading } = useQuery({
+    queryKey: ['nodes', 'by-category', selectedNodeCategory],
+    queryFn: () => api.getNodesByCategory(selectedNodeCategory as NodeCategory),
+    enabled: selectedNodeCategory !== null,
+  });
   const {
     data: nodes = [],
     isLoading: nodesLoading,
@@ -287,6 +294,7 @@ export default function Dashboard() {
   const statsCards = [
     {
       name: 'Total Nodes',
+      category: null as NodeCategory | null,
       value: nodeStats?.total ?? nodes.length,
       icon: Server,
       color: 'text-primary-600',
@@ -294,6 +302,7 @@ export default function Dashboard() {
     },
     {
       name: 'Healthy',
+      category: 'healthy' as NodeCategory | null,
       value: stats.healthCounts.healthy,
       icon: CheckCircle,
       color: 'text-success-500',
@@ -301,6 +310,7 @@ export default function Dashboard() {
     },
     {
       name: 'Failed',
+      category: 'failed' as NodeCategory | null,
       value: stats.statusCounts.failed,
       icon: XCircle,
       color: 'text-danger-500',
@@ -308,6 +318,7 @@ export default function Dashboard() {
     },
     {
       name: 'Warning',
+      category: 'warning' as NodeCategory | null,
       value: stats.healthCounts.warning + stats.healthCounts.critical,
       icon: Clock,
       color: 'text-orange-500',
@@ -315,6 +326,7 @@ export default function Dashboard() {
     },
     {
       name: 'Unreported',
+      category: 'unreported' as NodeCategory | null,
       value: stats.healthCounts.unknown,
       icon: AlertCircle,
       color: 'text-warning-500',
@@ -439,7 +451,14 @@ export default function Dashboard() {
       {/* Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 mb-8">
         {statsCards.map((stat) => (
-          <div key={stat.name} className="card">
+          <div
+            key={stat.name}
+            className={`card transition-all ${stat.category ? 'cursor-pointer hover:shadow-md hover:ring-1 hover:ring-primary-200' : ''}`}
+            onClick={() =>
+              stat.category && stat.value > 0 && setSelectedNodeCategory(stat.category)
+            }
+            role={stat.category ? 'button' : undefined}
+          >
             <div className="flex items-center">
               <div className={`p-3 rounded-lg ${stat.bg}`}>
                 <stat.icon className={`w-6 h-6 ${stat.color}`} />
@@ -881,6 +900,102 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+      {/* Node Status Card Drill-Down Modal */}
+      {selectedNodeCategory && (
+        <div
+          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
+          onClick={() => setSelectedNodeCategory(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-xl max-w-5xl w-full mx-4 max-h-[80vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b">
+              <h3 className="text-lg font-semibold text-gray-900">
+                {selectedNodeCategory.charAt(0).toUpperCase() + selectedNodeCategory.slice(1)} Nodes
+                {categoryData && (
+                  <span className="ml-2 text-sm font-normal text-gray-500">
+                    ({categoryData.total})
+                  </span>
+                )}
+              </h3>
+              <button
+                onClick={() => setSelectedNodeCategory(null)}
+                className="p-1 hover:bg-gray-100 rounded"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="overflow-y-auto p-6">
+              {categoryLoading ? (
+                <div className="flex items-center justify-center py-8">
+                  <Loader2 className="w-6 h-6 animate-spin text-primary-600" />
+                </div>
+              ) : !categoryData || categoryData.nodes.length === 0 ? (
+                <p className="text-center text-gray-500 py-8">No nodes in this category</p>
+              ) : (
+                <table className="min-w-full divide-y divide-gray-200">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Node
+                      </th>
+                      <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Environment
+                      </th>
+                      <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Last Report
+                      </th>
+                      <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">
+                        Why
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                    {categoryData.nodes.map((node) => (
+                      <tr key={node.certname} className="hover:bg-gray-50 align-top">
+                        <td className="px-4 py-3">
+                          <Link
+                            to={`/nodes/${encodeURIComponent(node.certname)}`}
+                            className="text-primary-600 hover:underline font-mono text-sm"
+                            onClick={() => setSelectedNodeCategory(null)}
+                          >
+                            {node.certname}
+                          </Link>
+                        </td>
+                        <td className="px-4 py-3 text-sm text-gray-500">
+                          {node.environment || '-'}
+                        </td>
+                        <td className="px-4 py-3 text-sm text-gray-500 whitespace-nowrap">
+                          {formatTimeAgo(node.report_timestamp)}
+                        </td>
+                        <td className="px-4 py-3 text-sm text-gray-700">
+                          <p>{node.reason}</p>
+                          {node.failures.length > 0 && (
+                            <ul className="mt-2 space-y-1">
+                              {node.failures.map((f, i) => (
+                                <li
+                                  key={`${f.resource}-${f.property ?? ''}-${i}`}
+                                  className="text-xs text-danger-600 font-mono break-words"
+                                >
+                                  {f.resource}
+                                  {f.property ? ` (${f.property})` : ''}
+                                  {f.message ? `: ${f.message}` : ''}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Compliance Category Drill-Down Modal */}
       {selectedCompliance && (
         <div

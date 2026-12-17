@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result};
 use argon2::{
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
     Argon2,
 };
 use sqlx::{Row, SqlitePool};
@@ -25,10 +25,9 @@ impl AuthService {
 
     /// Hash a password using Argon2id
     pub fn hash_password(password: &str) -> Result<String> {
-        let salt = SaltString::generate(&mut argon2::password_hash::rand_core::OsRng);
         let argon2 = Argon2::default();
         let password_hash = argon2
-            .hash_password(password.as_bytes(), &salt)
+            .hash_password(password.as_bytes())
             .map_err(|e| anyhow::anyhow!("Failed to hash password: {}", e))?
             .to_string();
         Ok(password_hash)

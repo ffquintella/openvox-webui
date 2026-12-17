@@ -21,7 +21,7 @@ use crate::{
     },
     services::{
         plugins::facts::{agent_names_of, collides},
-        puppetdb::{NodeStats, QueryBuilder, QueryParams, Resource},
+        puppetdb::{NodeCategory, NodeStats, QueryBuilder, QueryParams, Resource},
         update_audit,
     },
     utils::error::{AppError, AppResult},
@@ -44,6 +44,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list_nodes))
         .route("/stats", get(get_node_stats))
+        .route("/by-category", get(list_nodes_by_category))
         .route("/{certname}", get(get_node).delete(delete_node))
         .route("/{certname}/facts", get(get_node_facts))
         .route("/{certname}/reports", get(get_node_reports))
@@ -187,6 +188,138 @@ async fn get_node_stats(State(state): State<AppState>) -> AppResult<Json<NodeSta
         .map_err(|e| AppError::Internal(format!("Failed to query node stats: {}", e)))?;
 
     Ok(Json(stats))
+}
+
+/// Query parameters for the dashboard drill-down list
+#[derive(Debug, Deserialize)]
+pub struct NodesByCategoryQuery {
+    /// One of `healthy`, `failed`, `warning`, `unreported`
+    pub category: String,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
+/// A resource failure from a node's latest report
+#[derive(Debug, Serialize)]
+pub struct NodeFailureDetail {
+    pub resource: String,
+    pub property: Option<String>,
+    pub message: Option<String>,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+}
+
+/// A node in a dashboard drill-down list, with the reason for its state
+#[derive(Debug, Serialize)]
+pub struct CategorizedNode {
+    pub certname: String,
+    pub environment: Option<String>,
+    pub latest_report_status: Option<String>,
+    pub report_timestamp: Option<chrono::DateTime<chrono::Utc>>,
+    pub health: crate::models::NodeHealth,
+    /// Human-readable explanation of why the node is in this state
+    pub reason: String,
+    /// Failing resources from the latest report (failed/critical nodes only)
+    pub failures: Vec<NodeFailureDetail>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NodesByCategoryResponse {
+    pub category: String,
+    pub total: u64,
+    pub nodes: Vec<CategorizedNode>,
+}
+
+const MAX_FAILURES_PER_NODE: usize = 5;
+const FAILURE_EVENTS_FETCH_LIMIT: u32 = 5000;
+
+/// List the nodes behind a dashboard stat card, with the reason for each
+///
+/// GET /api/v1/nodes/by-category?category=healthy|failed|warning|unreported
+async fn list_nodes_by_category(
+    State(state): State<AppState>,
+    Query(query): Query<NodesByCategoryQuery>,
+) -> AppResult<Json<NodesByCategoryResponse>> {
+    let category = NodeCategory::parse(&query.category).ok_or_else(|| {
+        AppError::BadRequest(format!(
+            "Invalid category '{}': expected healthy, failed, warning or unreported",
+            query.category
+        ))
+    })?;
+
+    let Some(puppetdb) = state.puppetdb.as_ref() else {
+        return Ok(Json(NodesByCategoryResponse {
+            category: query.category,
+            total: 0,
+            nodes: vec![],
+        }));
+    };
+
+    let limit = state.config.pagination.resolve_limit(query.limit);
+    let mut params = QueryParams::new()
+        .limit(limit)
+        .order_by("certname", true)
+        .include_total();
+    if let Some(offset) = query.offset {
+        params = params.offset(offset);
+    }
+
+    let result = puppetdb
+        .query_nodes_by_category(category, params)
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed to query nodes: {}", e)))?;
+
+    let mut failures = if matches!(category, NodeCategory::Failed | NodeCategory::Warning) {
+        puppetdb
+            .get_latest_failure_events(FAILURE_EVENTS_FETCH_LIMIT)
+            .await
+            .unwrap_or_else(|e| {
+                warn!("Failed to fetch failure events: {}", e);
+                Default::default()
+            })
+    } else {
+        Default::default()
+    };
+
+    let now = chrono::Utc::now();
+    let nodes: Vec<CategorizedNode> = result
+        .data
+        .into_iter()
+        .map(|node| {
+            let (health, reason) = node.health_with_reason(now);
+            let details = failures
+                .remove(&node.certname)
+                .unwrap_or_default()
+                .into_iter()
+                .take(MAX_FAILURES_PER_NODE)
+                .map(|e| NodeFailureDetail {
+                    resource: format!("{}[{}]", e.resource_type, e.resource_title),
+                    property: e.property,
+                    message: e.message,
+                    file: e.file,
+                    line: e.line,
+                })
+                .collect();
+            CategorizedNode {
+                environment: node
+                    .catalog_environment
+                    .clone()
+                    .or_else(|| node.report_environment.clone()),
+                latest_report_status: node.latest_report_status.clone(),
+                report_timestamp: node.report_timestamp,
+                certname: node.certname,
+                health,
+                reason,
+                failures: details,
+            }
+        })
+        .collect();
+
+    Ok(Json(NodesByCategoryResponse {
+        category: query.category,
+        total: result.total.unwrap_or(nodes.len() as u64),
+        nodes,
+    }))
 }
 
 /// Get a specific node by certname

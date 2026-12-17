@@ -11,12 +11,13 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
+    db::group_version_repository::{Actor, GroupVersionRepository},
     db::repository::GroupRepository,
     middleware::AuthUser,
     models::{
         Action, AddPinnedNodeRequest, ClassificationRule, CreateGroupRequest,
         CreateGroupUpdateScheduleRequest, CreateRuleRequest, GroupBehavior, GroupKind,
-        GroupUpdateSchedule, NodeGroup, Resource, RuleMatchType, UpdateGroupRequest,
+        GroupUpdateSchedule, GroupVersion, NodeGroup, Resource, RuleMatchType, UpdateGroupRequest,
         UpdateGroupUpdateScheduleRequest, UpdateJob, GROUP_PRIORITY_RANGE,
     },
     services::classification::{build_classification_facts_with_plugins, ClassificationService},
@@ -48,6 +49,9 @@ pub fn routes() -> Router<AppState> {
             "/{id}/membership/approve-held",
             post(approve_held_membership),
         )
+        .route("/{id}/versions", get(list_versions))
+        .route("/{id}/versions/{version}", get(get_version))
+        .route("/{id}/versions/{version}/restore", post(restore_version))
         .route("/{id}/rules", get(get_group_rules).post(add_rule))
         .route("/{id}/rules/{rule_id}", delete(delete_rule))
         .route("/{id}/pinned", post(add_pinned_node))
@@ -195,6 +199,51 @@ fn as_json<T: serde::Serialize>(v: &T) -> serde_json::Value {
     serde_json::to_value(v).unwrap_or(serde_json::Value::Null)
 }
 
+/// Record a version after a change. History must never make the change itself
+/// fail, so errors are only logged.
+async fn record_version(
+    state: &AppState,
+    auth_user: &AuthUser,
+    org_id: Uuid,
+    group_id: Uuid,
+    action: &str,
+    before: Option<&NodeGroup>,
+    restored_from: Option<i64>,
+) {
+    let after = if action == "delete" {
+        None
+    } else {
+        match GroupRepository::new(&state.db)
+            .get_by_id(org_id, group_id)
+            .await
+        {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::warn!("Group version not recorded (read failed): {}", e);
+                return;
+            }
+        }
+    };
+    let actor = Actor {
+        user_id: Some(auth_user.id),
+        username: Some(auth_user.username.as_str()),
+    };
+    if let Err(e) = GroupVersionRepository::new(&state.db)
+        .record(
+            org_id,
+            group_id,
+            action,
+            &actor,
+            before,
+            after.as_ref(),
+            restored_from,
+        )
+        .await
+    {
+        tracing::warn!("Group version not recorded: {}", e);
+    }
+}
+
 /// Generated groups belong to their template instance: read-only here.
 fn ensure_not_generated(group: &NodeGroup) -> Result<(), AppError> {
     if group.behavior.generated.is_some() {
@@ -259,6 +308,7 @@ async fn create_group(
             AppError::internal("Failed to create group")
         }
     })?;
+    record_version(&state, &auth_user, org_id, group.id, "create", None, None).await;
     Ok((StatusCode::CREATED, Json(group)))
 }
 
@@ -307,11 +357,12 @@ async fn update_group(
     let org_id = resolve_org(&auth_user, query.organization_id)?;
 
     let repo = GroupRepository::new(&state.db);
-    if let Some(existing) = repo.get_by_id(org_id, uuid).await.map_err(|e| {
+    let before = repo.get_by_id(org_id, uuid).await.map_err(|e| {
         tracing::error!("Failed to get group: {}", e);
         AppError::internal("Failed to get group")
-    })? {
-        ensure_not_generated(&existing)?;
+    })?;
+    if let Some(existing) = &before {
+        ensure_not_generated(existing)?;
         intercept_group_change(
             &state,
             &auth_user,
@@ -333,7 +384,19 @@ async fn update_group(
     })?;
 
     match group {
-        Some(g) => Ok(Json(g)),
+        Some(g) => {
+            record_version(
+                &state,
+                &auth_user,
+                org_id,
+                uuid,
+                "update",
+                before.as_ref(),
+                None,
+            )
+            .await;
+            Ok(Json(g))
+        }
         None => Err(AppError::not_found("Group not found")),
     }
 }
@@ -353,11 +416,12 @@ async fn delete_group(
     let org_id = resolve_org(&auth_user, query.organization_id)?;
 
     let repo = GroupRepository::new(&state.db);
-    if let Some(existing) = repo.get_by_id(org_id, uuid).await.map_err(|e| {
+    let before = repo.get_by_id(org_id, uuid).await.map_err(|e| {
         tracing::error!("Failed to get group: {}", e);
         AppError::internal("Failed to get group")
-    })? {
-        ensure_not_generated(&existing)?;
+    })?;
+    if let Some(existing) = &before {
+        ensure_not_generated(existing)?;
         intercept_group_change(
             &state,
             &auth_user,
@@ -375,6 +439,16 @@ async fn delete_group(
     })?;
     if deleted {
         state.plugin_manager.forget_group_membership(uuid).await;
+        record_version(
+            &state,
+            &auth_user,
+            org_id,
+            uuid,
+            "delete",
+            before.as_ref(),
+            None,
+        )
+        .await;
     }
 
     Ok(Json(deleted))
@@ -629,6 +703,16 @@ async fn add_rule(
         AppError::internal("Failed to add rule")
     })?;
 
+    record_version(
+        &state,
+        &auth_user,
+        org_id,
+        uuid,
+        "add_rule",
+        Some(&group),
+        None,
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(rule)))
 }
 
@@ -674,6 +758,16 @@ async fn delete_rule(
     })?;
 
     if deleted {
+        record_version(
+            &state,
+            &auth_user,
+            org_id,
+            group_uuid,
+            "delete_rule",
+            Some(&group),
+            None,
+        )
+        .await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(AppError::not_found("Rule not found"))
@@ -724,6 +818,7 @@ async fn add_pinned_node(
             AppError::internal("Failed to add pinned node")
         })?;
 
+    record_version(&state, &auth_user, org_id, uuid, "pin", Some(&group), None).await;
     Ok(StatusCode::CREATED)
 }
 
@@ -769,10 +864,145 @@ async fn remove_pinned_node(
         })?;
 
     if removed {
+        record_version(
+            &state,
+            &auth_user,
+            org_id,
+            uuid,
+            "unpin",
+            Some(&group),
+            None,
+        )
+        .await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(AppError::not_found("Pinned node not found"))
     }
+}
+
+// ── Version History Endpoints ──────────────────────────────────────
+
+/// List the recorded versions of a group, newest first
+async fn list_versions(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<OrgQuery>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<GroupVersion>>, AppError> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| AppError::bad_request("Invalid group ID"))?;
+    check_group_permission(&state, &auth_user, Action::Read, Some(uuid)).await?;
+    let org_id = resolve_org(&auth_user, query.organization_id)?;
+    let versions = GroupVersionRepository::new(&state.db)
+        .list(org_id, uuid)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to list group versions: {}", e);
+            AppError::internal("Failed to list group versions")
+        })?;
+    Ok(Json(versions))
+}
+
+/// One version of a group, with its full snapshot
+async fn get_version(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<OrgQuery>,
+    Path((id, version)): Path<(String, i64)>,
+) -> Result<Json<GroupVersion>, AppError> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| AppError::bad_request("Invalid group ID"))?;
+    check_group_permission(&state, &auth_user, Action::Read, Some(uuid)).await?;
+    let org_id = resolve_org(&auth_user, query.organization_id)?;
+    GroupVersionRepository::new(&state.db)
+        .get(org_id, uuid, version)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to read group version: {}", e);
+            AppError::internal("Failed to read group version")
+        })?
+        .map(Json)
+        .ok_or_else(|| AppError::not_found("Version not found"))
+}
+
+/// Put a group back to the state it had in an earlier version. The restore is
+/// itself recorded as a new version, so it can be undone too.
+async fn restore_version(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Query(query): Query<OrgQuery>,
+    Path((id, version)): Path<(String, i64)>,
+) -> Result<Json<NodeGroup>, AppError> {
+    let uuid = Uuid::parse_str(&id).map_err(|_| AppError::bad_request("Invalid group ID"))?;
+    check_group_permission(&state, &auth_user, Action::Update, Some(uuid)).await?;
+    let org_id = resolve_org(&auth_user, query.organization_id)?;
+
+    let repo = GroupRepository::new(&state.db);
+    let current = repo
+        .get_by_id(org_id, uuid)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to get group: {}", e);
+            AppError::internal("Failed to get group")
+        })?
+        .ok_or_else(|| AppError::not_found("Group not found"))?;
+    ensure_not_generated(&current)?;
+
+    let target = GroupVersionRepository::new(&state.db)
+        .get(org_id, uuid, version)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to read group version: {}", e);
+            AppError::internal("Failed to read group version")
+        })?
+        .and_then(|v| v.snapshot)
+        .ok_or_else(|| AppError::not_found("Version not found"))?;
+
+    validate_advanced(
+        &state,
+        Some(target.priority),
+        target.expression.as_ref(),
+        Some(&target.behavior),
+    )
+    .await?;
+    intercept_group_change(
+        &state,
+        &auth_user,
+        org_id,
+        "restore",
+        Some(uuid),
+        &current.name,
+        serde_json::json!({"version": version}),
+    )
+    .await?;
+
+    repo.restore_snapshot(org_id, &target).await.map_err(|e| {
+        tracing::error!("Failed to restore group version: {}", e);
+        let msg = e.to_string();
+        if msg.contains("UNIQUE constraint failed") {
+            AppError::conflict("Another group already uses this version's name")
+        } else if msg.contains("FOREIGN KEY") {
+            AppError::conflict("The parent group of this version no longer exists")
+        } else {
+            AppError::internal("Failed to restore group version")
+        }
+    })?;
+
+    record_version(
+        &state,
+        &auth_user,
+        org_id,
+        uuid,
+        "restore",
+        Some(&current),
+        Some(version),
+    )
+    .await;
+    let restored = repo
+        .get_by_id(org_id, uuid)
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| AppError::not_found("Group not found"))?;
+    Ok(Json(restored))
 }
 
 // ── Update Schedule Endpoints ──────────────────────────────────────

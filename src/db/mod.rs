@@ -13,6 +13,7 @@ pub mod audit_repository;
 pub mod backup_repository;
 pub mod code_deploy_repository;
 pub mod cve_repository;
+pub mod group_version_repository;
 pub mod inventory_migration;
 pub mod inventory_repository;
 pub mod migrations;
@@ -40,6 +41,7 @@ pub use code_deploy_repository::{
     CodeRepositoryRepository, CodeSshKeyRepository,
 };
 pub use cve_repository::CveRepository;
+pub use group_version_repository::GroupVersionRepository;
 pub use inventory_repository::InventoryRepository;
 pub use node_removal_repository::NodeRemovalRepository;
 pub use organization_repository::OrganizationRepository;

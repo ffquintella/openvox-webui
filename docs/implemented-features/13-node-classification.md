@@ -32,6 +32,9 @@
 - [x] POST /api/v1/groups/:id/rules - Add classification rule
 - [x] DELETE /api/v1/groups/:id/rules/:ruleId - Delete classification rule
 - [x] POST /api/v1/groups/:id/pinned - Add pinned node
+- [x] GET /api/v1/groups/:id/versions - Version history (who, when, what changed)
+- [x] GET /api/v1/groups/:id/versions/:version - One version with its full snapshot
+- [x] POST /api/v1/groups/:id/versions/:version/restore - Restore a group to an earlier version (recorded as a new version)
 - [x] DELETE /api/v1/groups/:id/pinned/:certname - Remove pinned node
 
 ## Details

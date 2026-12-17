@@ -337,6 +337,88 @@ impl<'a> GroupRepository<'a> {
         self.get_by_id(organization_id, id).await
     }
 
+    /// Overwrite an existing group with a stored snapshot: its own fields, its
+    /// rules and its pinned nodes, atomically. Returns false if the group is gone.
+    pub async fn restore_snapshot(&self, organization_id: Uuid, snap: &NodeGroup) -> Result<bool> {
+        let mut tx = self.pool.begin().await.context("Failed to start restore")?;
+        let expression_json = snap
+            .expression
+            .as_ref()
+            .filter(|e| !is_empty_expression(e))
+            .map(|e| e.to_string());
+        let behavior_json = (!snap.behavior.is_default())
+            .then(|| serde_json::to_string(&snap.behavior).unwrap_or_default());
+        let updated = sqlx::query(
+            r#"
+            UPDATE node_groups
+            SET name = ?, description = ?, parent_id = ?, environment = ?,
+                is_environment_group = ?, match_all_nodes = ?, rule_match_type = ?, classes = ?,
+                variables = ?, priority = ?, expression_json = ?, behavior_json = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE organization_id = ? AND id = ?
+            "#,
+        )
+        .bind(&snap.name)
+        .bind(&snap.description)
+        .bind(snap.parent_id.map(|p| p.to_string()))
+        .bind(&snap.environment)
+        .bind(i32::from(snap.is_environment_group))
+        .bind(i32::from(snap.match_all_nodes))
+        .bind(snap.rule_match_type.to_string())
+        .bind(serde_json::to_string(&snap.classes).unwrap_or_else(|_| "{}".into()))
+        .bind(serde_json::to_string(&snap.variables).unwrap_or_else(|_| "{}".into()))
+        .bind(snap.priority)
+        .bind(&expression_json)
+        .bind(&behavior_json)
+        .bind(organization_id.to_string())
+        .bind(snap.id.to_string())
+        .execute(&mut *tx)
+        .await
+        .context("Failed to restore group")?;
+        if updated.rows_affected() == 0 {
+            return Ok(false);
+        }
+
+        sqlx::query("DELETE FROM classification_rules WHERE group_id = ?")
+            .bind(snap.id.to_string())
+            .execute(&mut *tx)
+            .await
+            .context("Failed to clear rules")?;
+        for rule in &snap.rules {
+            sqlx::query(
+                "INSERT INTO classification_rules (id, group_id, fact_path, operator, value) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(snap.id.to_string())
+            .bind(&rule.fact_path)
+            .bind(operator_to_string(&rule.operator))
+            .bind(serde_json::to_string(&rule.value).unwrap_or_else(|_| "null".into()))
+            .execute(&mut *tx)
+            .await
+            .context("Failed to restore rule")?;
+        }
+
+        sqlx::query("DELETE FROM pinned_nodes WHERE group_id = ?")
+            .bind(snap.id.to_string())
+            .execute(&mut *tx)
+            .await
+            .context("Failed to clear pinned nodes")?;
+        for certname in &snap.pinned_nodes {
+            sqlx::query(
+                "INSERT OR IGNORE INTO pinned_nodes (id, group_id, certname) VALUES (?, ?, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(snap.id.to_string())
+            .bind(certname)
+            .execute(&mut *tx)
+            .await
+            .context("Failed to restore pinned node")?;
+        }
+
+        tx.commit().await.context("Failed to commit restore")?;
+        Ok(true)
+    }
+
     /// Delete a node group (rules and pinned nodes are deleted via CASCADE)
     pub async fn delete(&self, organization_id: Uuid, id: Uuid) -> Result<bool> {
         let result = sqlx::query("DELETE FROM node_groups WHERE organization_id = ? AND id = ?")

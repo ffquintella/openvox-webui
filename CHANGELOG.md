@@ -11,6 +11,18 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-17
+
+### Added
+- Node group version history: every change to a group (edits, rules added or removed, nodes pinned or unpinned, restores) is recorded as a version with who made it and when, and the new History tab on the Groups page shows what changed in each version. A previous version can be restored, which re-applies its fields, rules and pinned nodes and is itself recorded as a new version. Backed by `GET /api/v1/groups/:id/versions`, `GET /api/v1/groups/:id/versions/:version` and `POST /api/v1/groups/:id/versions/:version/restore`. Groups that already exist get an initial-state version the first time they change; changes made through group templates, SCIM or node removal are not recorded yet.
+- Dashboard: the Healthy, Failed, Warning and Unreported stat cards are now clickable and open a list of the nodes in that state, with each node's environment, last report time and the reason it is in that state (stale report, never reported, unrecognised status, or the failing resources from its latest run). Backed by the new `GET /api/v1/nodes/by-category` endpoint, which uses the same bucketing rules as the card counts.
+
+### Security
+- Refreshed the lockfile with `cargo update` (`rustls` 0.23.49, `hyper-rustls`, `tokio` 1.54.2, `aws-lc-rs` 1.20 / `aws-lc-sys` 0.48, `tar` 0.4.47, `tracing`, `socket2` and other patch-level releases). `cargo audit` reports no vulnerabilities; the four remaining unmaintained-crate warnings (`chrono`, `bincode`, `humantime`, `rustls-pemfile`) have no fixed upgrade available.
+
+### Changed
+- Upgraded `argon2` to 0.6 and `webauthn-rs` to 0.6. Password hashing now lets `argon2` generate the salt, and the hash format is unchanged, so existing passwords and backups keep working.
+
 ## [1.1.3] - 2026-12-10
 
 ### Security

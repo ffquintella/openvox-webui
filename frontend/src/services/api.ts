@@ -10,7 +10,10 @@ import type {
   NodesQueryParams,
   PaginatedNodes,
   NodeStats,
+  NodeCategory,
+  NodesByCategoryResponse,
   NodeGroup,
+  GroupVersion,
   Report,
   ResourceEvent,
   ReportTypeInfo,
@@ -632,6 +635,13 @@ export const api = {
 
   // Aggregate fleet statistics (total, by status, by environment) computed
   // server-side without transferring full node records.
+  getNodesByCategory: async (category: NodeCategory): Promise<NodesByCategoryResponse> => {
+    const response = await client.get('/nodes/by-category', {
+      params: { category, limit: 1000 },
+    });
+    return response.data;
+  },
+
   getNodeStats: async (): Promise<NodeStats> => {
     const response = await client.get('/nodes/stats');
     return response.data;
@@ -845,6 +855,17 @@ export const api = {
 
   removePinnedNode: async (groupId: string, certname: string): Promise<void> => {
     await client.delete(`/groups/${groupId}/pinned/${encodeURIComponent(certname)}`);
+  },
+
+  // Group version history
+  getGroupVersions: async (groupId: string): Promise<GroupVersion[]> => {
+    const response = await client.get(`/groups/${groupId}/versions`);
+    return response.data;
+  },
+
+  restoreGroupVersion: async (groupId: string, version: number): Promise<NodeGroup> => {
+    const response = await client.post(`/groups/${groupId}/versions/${version}/restore`);
+    return response.data;
   },
 
   // Group Update Schedules

@@ -342,7 +342,7 @@ Status: Phases 1-9 are complete and deployed (M1-M11); Phase 10 (application inv
 > outcome: Version 1.0.0 is released as the stable production milestone.
 > version: 1.0.0
 
-- [ ] T107 Release stable 1.0.0
+- [x] T107 Release stable 1.0.0
 
 ## [M34] Plugin Maintenance Host API
 > outcome: The system-tidy plugin can purge old audit entries, report results, Puppet report files and rotated logs through audited, floor-protected host operations.
