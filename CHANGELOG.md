@@ -11,6 +11,11 @@ Maintenance: add every user-facing change under `## [Unreleased]` before committ
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-28
+
+### Changed
+- Updated the Rust minor dependency group (7 crates) and the frontend npm minor dependency group (16 packages) from Dependabot.
+
 ## [1.2.0] - 2026-12-17
 
 ### Added
